@@ -21,17 +21,21 @@ class FifoAction(NamedPipe):
         self,
         executor,
         read_interval: float = 0.4,
+        stdin: str | None = None,
+        stdout: str | None = None,
     ):
-        """Initialize the FIFO action for semi-interactive remote command execution.
-
-        Sets up named pipes (FIFO) for bidirectional communication with the remote
-        system using stdin/stdout pipes. Configures the shell to use and polling interval.
+        """Start a semi-interactive FIFO session.
 
         Args:
-            executor: The executor instance for remote command execution.
-            read_interval: Time in seconds between output polling attempts. Defaults to 0.4.
+            read_interval: Seconds between output polls. Defaults to 0.4.
+            stdin: Remote path for the input pipe. Auto-generated when omitted.
+            stdout: Remote path for the output file. Auto-generated when omitted.
         """
-        # Get stdin/stdout from os_helper
+        if stdin is not None:
+            executor.os_helper.stdin_path = stdin
+        if stdout is not None:
+            executor.os_helper.stdout_path = stdout
+
         stdin_path = executor.os_helper.stdin_path
         stdout_path = executor.os_helper.stdout_path
 
