@@ -16,6 +16,7 @@ CREDENTIALS = {
     "Expiration": "2026-11-17T12:00:00Z",
 }
 TREE = {
+    "": "meta-data\ndynamic\nuser-data\n",
     "meta-data/": "ami-id\niam/\npublic-keys/\n",
     "meta-data/ami-id": "ami-123",
     "meta-data/iam/": "info\nsecurity-credentials/",
@@ -141,7 +142,7 @@ def test_parse_options_rejects_invalid_combinations(args, kwargs):
 @pytest.mark.parametrize(
     "path, expected",
     [
-        (None, "meta-data/"),
+        (None, ""),
         ("iam/info", "meta-data/iam/info"),
         ("tags/instance/Name", "meta-data/tags/instance/Name"),
         ("/latest/user-data", "user-data"),
@@ -360,10 +361,11 @@ def test_no_path_on_tty_browses_lazily(monkeypatch, logs):
     action, fake = linux_action()
     action.run()
 
-    assert captured["path"] == "meta-data/"
+    assert captured["path"] == ""
     assert captured["title"] == "IMDSv2 /latest/"
-    assert ("ami-id", "meta-data/ami-id", False) in captured["entries"]
-    assert ("iam", "meta-data/iam/", True) in captured["entries"]
+    assert ("meta-data", "meta-data/", True) in captured["entries"]
+    assert ("dynamic", "dynamic/", True) in captured["entries"]
+    assert ("user-data", "user-data", False) in captured["entries"]
 
     # Browsing is lazy: the browser was handed only the root listing, and
     # descending fetches exactly one node per call through the loader.
@@ -379,7 +381,7 @@ def test_no_path_on_tty_browses_lazily(monkeypatch, logs):
 def test_no_path_without_tty_prints_root_listing(capsys, non_interactive, logs):
     action, _fake = linux_action()
     action.run()
-    assert capsys.readouterr().out == "ami-id\niam/\npublic-keys/\n"
+    assert capsys.readouterr().out == "meta-data\ndynamic\nuser-data\n"
 
 
 def test_interactive_browse_unreachable_does_not_open(monkeypatch, logs):

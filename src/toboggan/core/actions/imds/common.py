@@ -153,7 +153,7 @@ def resolve_path(path: str | None) -> str:
     ``/latest/`` is used as-is (for ``user-data`` and ``dynamic/``).
     """
     if not path:
-        return META_DATA_ROOT
+        return ""
     if path.startswith("/latest/") or path == "/latest":
         resolved = path[len("/latest/") :]
     elif path.startswith("/"):
@@ -461,14 +461,18 @@ class ImdsBase(BaseAction):
             logger.warning(f"/latest/{path} has no entries to browse.")
             return
         logger.info("Opening IMDS browser; each step fetches only the node you open (q or Esc to quit).")
-        # The browser runs a full-screen app and fetches through the target
-        # while open; silence host logging so remote-exec output cannot corrupt
-        # the screen. Fetch failures are shown inside the browser instead.
         logger.disable("toboggan")
         try:
-            browse_tree(path, loader, root_entries, title=f"IMDS{client.version} /latest/")
+            navigator = browse_tree(path, loader, root_entries, title=f"IMDS{client.version} /latest/")
         finally:
             logger.enable("toboggan")
+        # Log values that were opened during the session.
+        if navigator is not None:
+            viewed = navigator._values
+            if viewed:
+                logger.info(f"Viewed {len(viewed)} document(s) during browse:")
+                for doc_path, text in viewed.items():
+                    logger.info(f"  /latest/{doc_path}: {text.strip()}")
         logger.info("Closed IMDS browser.")
 
     def _show_credentials(self, client: ImdsClient, profile: bool = False, profile_name: str | None = None) -> None:
