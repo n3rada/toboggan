@@ -136,8 +136,8 @@ class Terminal:
             logger.info(f"Persistent command history: {self.__history_file}")
 
         else:
-            history_backend = ThreadedHistory(InMemoryHistory())  # in-memory history
-            logger.debug("In-memory command history enabled.")
+            history_backend = ThreadedHistory(InMemoryHistory())
+            logger.info("In-memory command history (use --history to persist).")
 
         # Create prompt session with completer
         self.__prompt_session = PromptSession(
