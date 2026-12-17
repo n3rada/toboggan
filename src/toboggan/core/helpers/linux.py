@@ -39,14 +39,21 @@ class LinuxHelper(base.OSHelperBase):
 
         logger.trace("Initialized LinuxHelper.")
 
-    def get_current_user(self):
-        """Return the current user via whoami."""
-        whoami_path = self.get_command_location("whoami")
-        return self._executor.remote_execute(command=whoami_path).strip()
+    def get_current_user(self) -> str:
+        """Return the current user via ``id -un`` (POSIX, always available)."""
+        return self._executor.remote_execute(command="id -un").strip()
 
     def get_hostname(self) -> str:
-        """Return the hostname of the remote system."""
-        return self._executor.remote_execute(command="hostname").strip()
+        """Return the hostname, falling back to cat /proc when the binary is absent."""
+        hostname_path = self.get_command_location("hostname")
+        if hostname_path:
+            return self._executor.remote_execute(command=hostname_path).strip()
+        cat_path = self.get_command_location("cat")
+        if cat_path:
+            logger.info("hostname binary not found, reading /proc/sys/kernel/hostname")
+            return self._executor.remote_execute(command=f"{cat_path} /proc/sys/kernel/hostname").strip()
+        logger.warning("Neither hostname nor cat available, hostname unknown")
+        return ""
 
     def fifo_execute(self, command: str) -> None:
         """Send a command through the active named pipe."""

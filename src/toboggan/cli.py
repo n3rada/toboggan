@@ -371,7 +371,7 @@ def main() -> int:
         if not callable(getattr(execution_module, "setup", None)):
             logger.error("Arguments were passed after '--' but the module has no 'setup(argv)' hook.")
             return 1
-        logger.info(f"Initializing module via setup() with {len(module_argv)} forwarded argument(s).")
+        logger.info("Forwarding arguments to module setup().")
         try:
             execution_module.setup(module_argv)
         except SystemExit as exc:
