@@ -205,12 +205,38 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def split_module_args(parser: argparse.ArgumentParser, raw_argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    """Parse toboggan's own arguments and separate the module passthrough.
+
+    Tokens after ``--`` are forwarded verbatim to the execution module's
+    optional ``setup(argv)`` hook and are never parsed by toboggan. argparse
+    consumes its own ``--`` and still binds the module positional that precedes
+    it, so ``parse_known_args`` returns exactly those trailing tokens as
+    leftovers. Without a ``--`` present, any leftover is a genuine unknown
+    option and is rejected, preserving strict argument checking.
+
+    Args:
+        parser: The toboggan argument parser from :func:`build_parser`.
+        raw_argv: Arguments excluding the program name (``sys.argv[1:]``).
+
+    Returns:
+        The parsed namespace and the list of tokens to forward to the module
+        (empty when no ``--`` is present).
+    """
+    args, extras = parser.parse_known_args(raw_argv)
+    if "--" in raw_argv:
+        return args, extras
+    if extras:
+        parser.error(f"unrecognized arguments: {' '.join(extras)}")
+    return args, []
+
+
 def main() -> int:
     """Parse arguments, initialize the executor, and run the terminal session."""
     print(banner.display_banner())
 
     parser = build_parser()
-    args = parser.parse_args()
+    args, module_argv = split_module_args(parser, sys.argv[1:])
 
     # Show help if no cli args provided
     if len(sys.argv) <= 1:
@@ -331,6 +357,28 @@ def main() -> int:
 
         if not wrapper.has_args("execute", ["command", "timeout"]):
             logger.error("Provided module does not implement required 'execute(command, timeout)' function.")
+            return 1
+
+    # Forward any post-"--" tokens to the user module's optional setup(argv) hook.
+    # This is additive: a module that needs no arguments omits setup() and is
+    # unaffected. Only the argument count is logged, never the values, which may
+    # carry credentials.
+    if module_argv:
+        if not args.module:
+            logger.error("Arguments after '--' are only valid with a user module source.")
+            return 1
+        if not callable(getattr(execution_module, "setup", None)):
+            logger.error("Arguments were passed after '--' but the module has no 'setup(argv)' hook.")
+            return 1
+        logger.info(f"Initializing module via setup() with {len(module_argv)} forwarded argument(s).")
+        try:
+            execution_module.setup(module_argv)
+        except SystemExit as exc:
+            # The module's own argparse may exit on bad flags or --help.
+            return exc.code if isinstance(exc.code, int) else 1
+        except Exception as exc:
+            logger.error(f"Module setup() failed: {exc}")
+            logger.debug("Full error:", exc_info=True)
             return 1
 
     if args.base64:

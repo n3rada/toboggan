@@ -2,7 +2,7 @@
 
 import pytest
 
-from toboggan.cli import build_parser
+from toboggan.cli import build_parser, split_module_args
 
 
 class TestBuildParser:
@@ -132,3 +132,83 @@ class TestBuildParser:
         assert args.shell is None
         assert args.working_directory is None
         assert args.log_level is None
+
+
+class TestSplitModuleArgs:
+    @pytest.fixture
+    def parser(self):
+        return build_parser()
+
+    def test_tokens_after_separator_are_forwarded(self, parser):
+        args, module_argv = split_module_args(
+            parser, ["exploit.py", "--", "--username", "admin", "--password", "s3cr3t"]
+        )
+        assert args.module == "exploit.py"
+        assert module_argv == ["--username", "admin", "--password", "s3cr3t"]
+
+    def test_no_separator_means_no_forwarded_args(self, parser):
+        args, module_argv = split_module_args(parser, ["exploit.py"])
+        assert args.module == "exploit.py"
+        assert module_argv == []
+
+    def test_separator_preserves_toboggan_flags_before_it(self, parser):
+        args, module_argv = split_module_args(parser, ["--fifo", "exploit.py", "--", "-u", "admin"])
+        assert args.module == "exploit.py"
+        assert args.fifo is True
+        assert module_argv == ["-u", "admin"]
+
+    def test_proxy_end_of_options_still_binds_module(self, parser):
+        # "--proxy --" uses "--" in the GNU end-of-options sense: the module
+        # still binds and nothing is forwarded.
+        args, module_argv = split_module_args(parser, ["--proxy", "--", "exploit.py"])
+        assert args.module == "exploit.py"
+        assert args.proxy == "http://127.0.0.1:8080"
+        assert module_argv == []
+
+    def test_empty_passthrough_after_separator(self, parser):
+        args, module_argv = split_module_args(parser, ["exploit.py", "--"])
+        assert args.module == "exploit.py"
+        assert module_argv == []
+
+    def test_unknown_option_without_separator_is_rejected(self, parser):
+        with pytest.raises(SystemExit):
+            split_module_args(parser, ["exploit.py", "--no-such-flag"])
+
+    def test_forwarded_tokens_may_look_like_toboggan_flags(self, parser):
+        # A forwarded token that collides with a real toboggan flag name must
+        # still go to the module, not be interpreted by toboggan.
+        args, module_argv = split_module_args(parser, ["exploit.py", "--", "--proxy", "--fifo"])
+        assert args.module == "exploit.py"
+        assert args.proxy is None
+        assert args.fifo is False
+        assert module_argv == ["--proxy", "--fifo"]
+
+
+class TestModuleSetupHook:
+    """Exercise the exact operations main() performs on the optional hook."""
+
+    def test_module_setup_receives_forwarded_argv(self, tmp_path):
+        from modwrap import ModuleWrapper
+
+        mod_path = tmp_path / "dummy_exec.py"
+        mod_path.write_text(
+            "RECEIVED = None\n"
+            "def setup(argv):\n"
+            "    global RECEIVED\n"
+            "    RECEIVED = list(argv)\n"
+            "def execute(command, timeout=30.0):\n"
+            "    return command\n"
+        )
+        module = ModuleWrapper(str(mod_path)).module
+        assert callable(getattr(module, "setup", None))
+        module.setup(["--username", "admin", "--password", "s3cr3t"])
+        assert module.RECEIVED == ["--username", "admin", "--password", "s3cr3t"]
+
+    def test_module_without_setup_is_detectable(self, tmp_path):
+        from modwrap import ModuleWrapper
+
+        mod_path = tmp_path / "nosetup.py"
+        mod_path.write_text("def execute(command, timeout=30.0):\n    return command\n")
+        module = ModuleWrapper(str(mod_path)).module
+        # main() guards with callable(getattr(...)) before invoking the hook.
+        assert getattr(module, "setup", None) is None

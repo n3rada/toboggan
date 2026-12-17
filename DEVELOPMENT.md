@@ -115,6 +115,18 @@ The initial architecture diagram was generated with [GitDiagram](https://gitdiag
 
 The supplied callable is trusted local Python code and is not sandboxed. It owns authentication, protocol details, transport encoding, response extraction, and returning clean text. Toboggan then creates the [`Executor`](src/toboggan/core/executor.py), detects the target, and starts the [`Terminal`](src/toboggan/core/terminal.py).
 
+### Module Arguments (`--` passthrough)
+
+A user module often needs its own configuration — credentials, a target address, a session file. Everything on the command line after a `--` separator is forwarded verbatim to the module and never parsed by toboggan:
+
+```shell
+toboggan ./exploit.py -- --username admin --password 's3cr3t' --target 10.0.0.1
+```
+
+[`split_module_args()`](src/toboggan/cli.py) binds the module positional that precedes the `--` as usual (via `parse_known_args`, which also preserves the GNU end-of-options use of `--`, e.g. `--proxy -- exploit.py`) and returns the trailing tokens. After the module is loaded and its `execute` signature validated, but before the `Executor` is created, toboggan hands those tokens to the module's optional `setup(argv)` hook. The hook is where the module runs its own `argparse` and establishes state (logs in, opens a session) so that later `execute(command, timeout)` calls succeed.
+
+`setup(argv)` is optional and additive: a module that needs no arguments omits it, and `execute(command, timeout)` remains the only required entry point. Passing arguments after `--` to a module that defines no `setup` is an error, as is using `--` passthrough without a module source. Toboggan logs only the number of forwarded tokens, never their values, which may carry credentials.
+
 ### Target Detection and Context
 
 Unless `--os` is supplied, [`Executor.__guess_os()`](src/toboggan/core/executor.py) tries `ls /`, then `ver`, and otherwise assumes Linux. During initialization it uses the chosen OS helper to query the current user, hostname, and path. [`Target`](src/toboggan/core/target.py) stores those results. Its architecture is populated only when `system_info` is explicitly provided; normal executor initialization does not currently do so.
