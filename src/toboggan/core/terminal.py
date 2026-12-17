@@ -300,6 +300,26 @@ class Terminal:
                                 logger.info("No proxy configured.")
                         continue
 
+                    if command == "timeout":
+                        try:
+                            if raw_args:
+                                val = raw_args[0]
+                                if val.lower() in ("off", "none", "default"):
+                                    self.__executor.default_timeout = None
+                                    logger.info("Timeout reset to default (no floor).")
+                                else:
+                                    self.__executor.default_timeout = float(val)
+                                    logger.info(f"Default timeout set to {self.__executor.default_timeout}s.")
+                            else:
+                                current = self.__executor.default_timeout
+                                if current is not None:
+                                    logger.info(f"Default timeout: {current}s")
+                                else:
+                                    logger.info("No timeout floor configured (using RTT-based adjustment).")
+                        except ValueError as e:
+                            logger.error(f"Invalid timeout value: {e}")
+                        continue
+
                     if command == "debug":
                         # Toggle debug mode
                         if self.__log_level == "DEBUG":

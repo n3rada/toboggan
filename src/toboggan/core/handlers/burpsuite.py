@@ -170,7 +170,7 @@ class BurpRequest:
         # Replace in URL
         if "||cmd||" in modified_request["url"]:
             modified_request["url"] = modified_request["url"].replace("||cmd||", processed_command)
-            logger.debug(f"Injected command into URL: {modified_request['url']}")
+            logger.trace(f"Injected command into URL: {modified_request['url']}")
 
         # Replace in headers (don't URL-encode in headers)
         modified_headers = []
@@ -178,7 +178,7 @@ class BurpRequest:
             if "||cmd||" in header:
                 # Don't URL-encode in headers, use raw command
                 modified_headers.append(header.replace("||cmd||", command))
-                logger.debug(f"Injected command into header: {header}")
+                logger.trace(f"Injected command into header: {header}")
             else:
                 modified_headers.append(header)
         modified_request["headers"] = modified_headers
@@ -193,7 +193,7 @@ class BurpRequest:
             else:
                 modified_request["body"] = modified_request["body"].replace("||cmd||", command)
 
-            logger.debug(f"Injected command into body (form_data={is_form_data})")
+            logger.trace(f"Injected command into body (form_data={is_form_data})")
 
         return modified_request
 

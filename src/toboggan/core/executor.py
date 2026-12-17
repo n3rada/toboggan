@@ -45,6 +45,7 @@ class Executor(metaclass=SingletonMeta):
 
         self._avg_response_time = None  # Exponential moving average
         self._response_alpha = 0.4  # Weight of most recent observation (adjustable)
+        self._default_timeout: float | None = None  # User-configurable floor for command timeout
 
         if target_os is None:
             self.__os = self.__guess_os()
@@ -205,6 +206,17 @@ class Executor(metaclass=SingletonMeta):
     def avg_response_time(self) -> float | None:
         """Rolling average of response time for remote commands."""
         return self._avg_response_time
+
+    @property
+    def default_timeout(self) -> float | None:
+        """User-configurable timeout floor for regular commands."""
+        return self._default_timeout
+
+    @default_timeout.setter
+    def default_timeout(self, value: float | None) -> None:
+        if value is not None and value <= 0:
+            raise ValueError("Timeout must be a positive number.")
+        self._default_timeout = value
 
     @property
     def command_max_size(self) -> int:
@@ -379,6 +391,10 @@ class Executor(metaclass=SingletonMeta):
 
         if debug:
             logger.debug(f"Executing: {command}")
+
+        # Apply user-configured default when no explicit timeout is given.
+        if timeout is None and self._default_timeout is not None:
+            timeout = self._default_timeout
 
         # Adjust timeout based on avg response time, even if passed explicitly
         if self._avg_response_time is not None and timeout is not None:
@@ -640,7 +656,7 @@ class Executor(metaclass=SingletonMeta):
 
         return best
 
-    def calculate_max_output_size(self, min_size=64, max_size=16777216) -> int:
+    def calculate_max_output_size(self, min_size=64, max_size=1048576) -> int:
         """Determine the maximum output the execution channel can return.
 
         Sends a short command that produces N bytes of output and checks

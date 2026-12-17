@@ -383,6 +383,7 @@ class ActionsManager:
             return [
                 (f"{param} ({value['default']})" if value["default"] is not None else param)
                 for param, value in signature.items()
+                if param != "executor"
             ]
 
         except Exception as exc:

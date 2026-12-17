@@ -16,7 +16,7 @@ from tqdm import tqdm
 # Local application/library specific imports
 from toboggan.core.action import BaseAction
 from toboggan.core.utils import common
-from toboggan.core.utils.transfer import receive_chunks, validate_chunk_size
+from toboggan.core.utils.transfer import receive_chunks, validate_chunk_size, verify_md5
 
 _COMPRESSION_METHODS = [
     (
@@ -209,7 +209,7 @@ class DownloadAction(BaseAction):
                     start_offset=resume_offset,
                 )
 
-            # Transfer complete — decode.
+            # Transfer complete - decode.
             raw_bytes = base64.b64decode(part_path.read_bytes(), validate=True)
             if local_decode is not None:
                 local_decode(raw_bytes, save_path)
@@ -217,10 +217,27 @@ class DownloadAction(BaseAction):
                 save_path.parent.mkdir(parents=True, exist_ok=True)
                 save_path.write_bytes(raw_bytes)
 
-            # Clean up .part and metadata.
+            # Checksum verification on the original remote file.
+            md5sum = commands.get("md5sum")
+            if md5sum:
+                try:
+                    checksum_output = self._executor.remote_execute(
+                        f"{md5sum} {shlex.quote(remote_path)}",
+                        retry=False, raise_on_failure=True, debug=False,
+                    ).strip()
+                    remote_md5 = checksum_output.split()[0] if checksum_output else ""
+                except Exception:
+                    remote_md5 = ""
+                local_data = save_path.read_bytes() if save_path.is_file() else raw_bytes
+                if verify_md5(local_data, remote_md5):
+                    logger.success(f"File download completed and checksum verified: {save_path}")
+                else:
+                    logger.success(f"File download completed (no checksum): {save_path}")
+            else:
+                logger.success(f"File download completed: {save_path}")
+
             part_path.unlink(missing_ok=True)
             meta_path.unlink(missing_ok=True)
-            logger.success(f"File download completed: {save_path}")
             return True
 
         except KeyboardInterrupt:

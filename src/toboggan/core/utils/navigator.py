@@ -237,7 +237,7 @@ def browse_tree(
 
     def header() -> StyleAndTextTuples:
         path = navigator.path
-        suffix = "/" if navigator.viewing is None and path else ""
+        suffix = "/" if navigator.viewing is None and path and not path.endswith("/") else ""
         return [("class:header", f" {title}{path}{suffix} ")]
 
     def footer() -> StyleAndTextTuples:

@@ -103,18 +103,27 @@ def send_chunks(
             raise ValueError("Command size is too small for the upload command overhead.")
 
         expected = offset + len(chunk)
-        try:
-            response = execute(command).strip()
-        except Exception as exc:
-            raise OSError(f"Upload failed at offset {offset}: {type(exc).__name__}.") from exc
-        length = int(response) if re.fullmatch(r"[0-9]+", response) else None
-        if length == expected:
-            progress(len(chunk))
-            if not data:
-                return
-            offset = expected
-        else:
-            raise OSError(
-                f"Upload failed at offset {offset}: "
-                f"expected {expected}, got {response!r}."
-            )
+        failures = 0
+        while True:
+            try:
+                response = execute(command).strip()
+            except Exception as exc:
+                failures += 1
+                if failures >= 3:
+                    raise OSError(f"Upload failed at offset {offset}: {type(exc).__name__}.") from exc
+                logger.warning(f"Upload error at offset {offset}: {type(exc).__name__}; retrying ({failures}/3).")
+                continue
+            length = int(response) if re.fullmatch(r"[0-9]+", response) else None
+            if length == expected:
+                progress(len(chunk))
+                if not data:
+                    return
+                offset = expected
+                break
+            failures += 1
+            if failures >= 3:
+                raise OSError(
+                    f"Upload failed at offset {offset}: "
+                    f"expected {expected}, got {response!r}."
+                )
+            logger.warning(f"Upload mismatch at offset {offset}: expected {expected}, got {response!r}; retrying ({failures}/3).")
