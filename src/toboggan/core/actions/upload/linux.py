@@ -99,7 +99,7 @@ class UploadAction(BaseAction):
             # Without conv=notrunc, dd discards any old tail beyond the seek offset.
             # https://www.gnu.org/software/coreutils/manual/html_node/dd-invocation.html
             return (
-                f"{commands['printf']} %s '{chunk}' | {commands['dd']} of={staged} "
+                f"{commands['printf']} '%s' '{chunk}' | {commands['dd']} of={staged} "
                 f"bs=1 seek={offset} 2>/dev/null && {commands['wc']} -c < {staged}"
             )
 
@@ -135,8 +135,10 @@ class UploadAction(BaseAction):
             except Exception:
                 checksum = ""
             remote_md5 = checksum.split()[0] if checksum else ""
-            verify_md5(raw_bytes, remote_md5)
-            logger.success(f"File uploaded and checksum verified: {remote_path}")
+            if verify_md5(raw_bytes, remote_md5):
+                logger.success(f"File uploaded and checksum verified: {remote_path}")
+            else:
+                logger.success(f"File uploaded (no checksum): {remote_path}")
             return True
         except KeyboardInterrupt:
             logger.warning("Upload interrupted; cleaning up staged data.")

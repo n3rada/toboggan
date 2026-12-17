@@ -42,6 +42,10 @@ class BinaryFetcher:
         "x86": "386",
         "x86_64": "amd64",
     }
+    TRUFFLEHOG_VARIANTS: ClassVar[dict[str, str]] = {
+        "aarch64": "arm64",
+        "x86_64": "amd64",
+    }
     BUSYBOX_VERSION = "1.35.0"
     BUSYBOX_VARIANTS: ClassVar[dict[str, tuple[str, str]]] = {
         "x86": ("1.35.0-i686-linux-musl", "27e409705b29937b9a6105038d9c2e3eb8dc3e2c8d606d22872dbde7f47c000f"),
@@ -51,7 +55,7 @@ class BinaryFetcher:
     @classmethod
     def list_available(cls) -> list[str]:
         """Return supported prebuilt binary names."""
-        return ["busybox", "curl", "kubectl"]
+        return ["busybox", "curl", "kubectl", "trufflehog"]
 
     def __init__(self, os_name: str = "linux", arch: str = "x86_64") -> None:
         self._os = os_name.lower()
@@ -71,6 +75,8 @@ class BinaryFetcher:
                 return self._fetch_curl()
             case "kubectl":
                 return self._fetch_kubectl()
+            case "trufflehog":
+                return self._fetch_trufflehog()
             case _:
                 raise ValueError(f"Unknown binary: {name}")
 
@@ -240,3 +246,57 @@ class BinaryFetcher:
         except Exception as exc:
             logger.error(f"Failed to fetch BusyBox {self.BUSYBOX_VERSION}: {exc}")
             return None
+
+    def _fetch_trufflehog(self) -> Path | None:
+        """Resolve and verify the latest trufflehog release."""
+        variant = self.TRUFFLEHOG_VARIANTS.get(self._arch)
+        if not variant:
+            raise ValueError(f"trufflehog is unavailable for {self._arch}.")
+        try:
+            metadata_url = "https://api.github.com/repos/trufflesecurity/trufflehog/releases/latest"
+            logger.info("Resolving the latest trufflehog release.")
+            metadata = httpx.get(metadata_url, timeout=10.0, verify=False, follow_redirects=True)
+            metadata.raise_for_status()
+            release = metadata.json()
+            version = release["tag_name"].lstrip("v")
+            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                raise ValueError("trufflehog release has an invalid version tag.")
+            archive_name = f"trufflehog_{version}_linux_{variant}.tar.gz"
+            checksum_name = f"trufflehog_{version}_checksums.txt"
+            asset = next(item for item in release["assets"] if item["name"] == archive_name)
+            checksum_asset = next(item for item in release["assets"] if item["name"] == checksum_name)
+            checksums = self._download_text(checksum_asset["browser_download_url"])
+            expected = self._trufflehog_checksum(checksums, archive_name)
+            logger.debug(f"Resolved trufflehog {version} for {self._os}/{self._arch}; SHA-256 {expected}.")
+            destination = self._destination("trufflehog", version)
+            cached = self._cached(destination, expected)
+            if cached:
+                return cached
+            archive = self._download(asset["browser_download_url"])
+            if not self._verified(archive, expected):
+                raise ValueError("trufflehog archive SHA-256 mismatch.")
+            with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+                members = [
+                    m for m in tar.getmembers() if m.isfile() and Path(m.name).name == "trufflehog"
+                ]
+                if len(members) != 1:
+                    raise ValueError("trufflehog archive must contain exactly one trufflehog binary.")
+                source = tar.extractfile(members[0])
+                if source is None:
+                    raise ValueError("trufflehog binary cannot be read from its archive.")
+                binary_data = source.read()
+            # Save with the binary's own hash (not the archive hash).
+            binary_hash = hashlib.sha256(binary_data).hexdigest()
+            return self._save("trufflehog", version, binary_data, binary_hash)
+        except Exception as exc:
+            logger.warning(f"Latest trufflehog lookup or retrieval failed: {exc}")
+            return self._latest_cached("trufflehog")
+
+    @staticmethod
+    def _trufflehog_checksum(body: str, filename: str) -> str:
+        """Extract the SHA-256 for a specific file from the checksums file."""
+        for line in body.splitlines():
+            parts = line.strip().split()
+            if len(parts) == 2 and parts[1] == filename:
+                return parts[0].lower()
+        raise ValueError(f"No checksum found for {filename}.")

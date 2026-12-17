@@ -257,15 +257,67 @@ class Terminal:
 
                     if command == "size" or command == "cmdsize":
                         try:
-                            if raw_args:
+                            if len(raw_args) >= 2:
                                 self.__executor.command_max_size = int(raw_args[0])
+                                self.__executor.output_max_size = int(raw_args[1])
+                            elif len(raw_args) == 1:
+                                val = int(raw_args[0])
+                                self.__executor.command_max_size = val
+                                self.__executor.output_max_size = val
                             else:
                                 self.__executor.command_max_size = self.__executor.calculate_max_command_size()
+                                self.__executor.output_max_size = self.__executor.calculate_max_output_size()
+                            logger.info(
+                                f"Input (upload): {self.__executor.command_max_size} bytes | "
+                                f"Output (download): {self.__executor.output_max_size} bytes"
+                            )
                         except ValueError as e:
                             logger.error(f"Invalid command size: {e}")
                         except Exception as e:
                             logger.error(f"Failed to set command size: {e}")
 
+                        continue
+
+                    if command == "proxy":
+                        proxy_vars = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
+                        if raw_args:
+                            value = raw_args[0]
+                            if value.lower() == "off" or value.lower() == "none":
+                                for k in proxy_vars:
+                                    os.environ.pop(k, None)
+                                logger.info("Proxy disabled.")
+                            elif value.startswith(("http://", "https://")):
+                                for k in proxy_vars:
+                                    os.environ[k] = value
+                                logger.info(f"Proxy set to {value}")
+                            else:
+                                logger.error("Invalid proxy format. Use http://host:port or 'off'.")
+                        else:
+                            current = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+                            if current:
+                                logger.info(f"Current proxy: {current}")
+                            else:
+                                logger.info("No proxy configured.")
+                        continue
+
+                    if command == "timeout":
+                        try:
+                            if raw_args:
+                                val = raw_args[0]
+                                if val.lower() in ("off", "none", "default"):
+                                    self.__executor.default_timeout = None
+                                    logger.info("Timeout reset to default (no floor).")
+                                else:
+                                    self.__executor.default_timeout = float(val)
+                                    logger.info(f"Default timeout set to {self.__executor.default_timeout}s.")
+                            else:
+                                current = self.__executor.default_timeout
+                                if current is not None:
+                                    logger.info(f"Default timeout: {current}s")
+                                else:
+                                    logger.info("No timeout floor configured (using RTT-based adjustment).")
+                        except ValueError as e:
+                            logger.error(f"Invalid timeout value: {e}")
                         continue
 
                     if command == "debug":

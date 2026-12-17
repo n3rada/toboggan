@@ -136,20 +136,21 @@ def test_host_path_without_read_only_is_reported_as_read_write(monkeypatch):
     warnings = []
     monkeypatch.setattr(kube_check.logger, "warning", warnings.append)
 
-    target._summarize_container(
-        "Container",
+    target._summarize_spec(
         {
-            "name": "worker",
-            "image": "image",
-            "securityContext": {"allowPrivilegeEscalation": False},
-            "volumeMounts": [{"name": "host", "mountPath": "/host"}],
+            "containers": [
+                {
+                    "name": "worker",
+                    "image": "image",
+                    "securityContext": {"allowPrivilegeEscalation": False},
+                    "volumeMounts": [{"name": "host", "mountPath": "/host"}],
+                },
+            ],
+            "volumes": [{"name": "host", "hostPath": {"path": "/"}}],
         },
-        {},
-        {},
-        {"host": {"name": "host", "hostPath": {"path": "/"}}},
     )
 
-    assert any("host path / (read-write)" in message for message in warnings)
+    assert any("host path / (rw)" in message for message in warnings)
 
 
 def test_unspecified_allow_privilege_escalation_is_reported(monkeypatch):
@@ -157,9 +158,9 @@ def test_unspecified_allow_privilege_escalation_is_reported(monkeypatch):
     warnings = []
     monkeypatch.setattr(kube_check.logger, "warning", warnings.append)
 
-    target._summarize_container("Container", {"name": "worker", "image": "image"}, {}, {}, {})
+    target._summarize_spec({"containers": [{"name": "worker", "image": "image"}]})
 
-    assert any("privilege escalation not disabled" in message for message in warnings)
+    assert any("privesc" in message for message in warnings)
 
 
 @pytest.mark.parametrize(
