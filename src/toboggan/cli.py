@@ -339,9 +339,10 @@ def main() -> int:
         # Check dependencies statically, before executing any of the module's code.
         deps = wrapper.get_dependencies()
         if deps["missing"]:
-            logger.error(f"Cannot import module due to missing imports: {', '.join(deps['missing'])}")
-            logger.warning("Inject the dependencies or install toboggan globally")
-            return 1
+            # Warning only: find_spec cannot resolve imports that rely on
+            # runtime sys.path manipulation (e.g. local sibling modules).
+            # A truly missing import will fail at wrapper.load() below.
+            logger.warning(f"Possibly missing imports: {', '.join(deps['missing'])}")
         if deps["unsatisfied"]:
             logger.error(f"Module declares unsatisfied requirements: {', '.join(deps['unsatisfied'])}")
             logger.warning(f"Install them, e.g. 'uv pip install {' '.join(deps['unsatisfied'])}'")
