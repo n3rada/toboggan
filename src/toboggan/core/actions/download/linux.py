@@ -18,19 +18,6 @@ from toboggan.core.action import BaseAction
 from toboggan.core.utils import common
 from toboggan.core.utils.transfer import receive_chunks, validate_chunk_size, verify_md5
 
-_COMPRESSION_METHODS = [
-    (
-        "tar",
-        "{cmd} czf - {file} | ",
-        lambda data, dest: _extract_tar(data, dest),
-    ),
-    (
-        "gzip",
-        "{cmd} -c {file} | ",
-        lambda data, dest: dest.write_bytes(gzip.decompress(data)),
-    ),
-]
-
 
 def _extract_tar(data: bytes, dest: Path) -> None:
     with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
@@ -41,6 +28,16 @@ def _extract_tar(data: bytes, dest: Path) -> None:
             tar.extractall(path=dest.parent)
     finally:
         tmp_path.unlink(missing_ok=True)
+
+
+def _extract_gzip(data: bytes, dest: Path) -> None:
+    dest.write_bytes(gzip.decompress(data))
+
+
+_COMPRESSION_METHODS = [
+    ("tar", "{cmd} czf - {file} | ", _extract_tar),
+    ("gzip", "{cmd} -c {file} | ", _extract_gzip),
+]
 
 
 class DownloadAction(BaseAction):
