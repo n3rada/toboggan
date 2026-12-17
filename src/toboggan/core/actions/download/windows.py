@@ -74,7 +74,7 @@ class DownloadAction(BaseAction):
 
         if command_size is None:
             try:
-                command_size = self._executor.ensure_command_max_size()
+                command_size = self._executor.ensure_output_max_size()
             except Exception as exc:
                 logger.error(f"Cannot determine download chunk size: {exc}")
                 return False
@@ -189,6 +189,9 @@ class DownloadAction(BaseAction):
                     zip_ref.extractall(path=local_destination)
             logger.success(f"File downloaded and extracted to: {local_destination}")
             return True
+        except KeyboardInterrupt:
+            logger.warning("Download interrupted; cleaning up staged data.")
+            return False
         except Exception as exc:
             logger.error(f"File download failed: {exc}")
             return False

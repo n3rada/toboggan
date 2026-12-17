@@ -29,15 +29,15 @@ class StubExecutor:
 def test_verify_md5_accepts_matching_data():
     data = b"transferred data"
 
-    assert verify_md5(data, hashlib.md5(data).hexdigest().upper()) is None
+    assert verify_md5(data, hashlib.md5(data).hexdigest().upper()) is True
 
 
 def test_verify_md5_accepts_unavailable_checksum():
-    assert verify_md5(b"transferred data", "") is None
+    assert verify_md5(b"transferred data", "") is False
 
 
 def test_verify_md5_accepts_invalid_checksum():
-    assert verify_md5(b"transferred data", "not-a-checksum") is None
+    assert verify_md5(b"transferred data", "not-a-checksum") is False
 
 
 def test_verify_md5_rejects_mismatched_data():

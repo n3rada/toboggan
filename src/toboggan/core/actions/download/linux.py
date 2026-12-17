@@ -2,6 +2,8 @@
 
 # Built-in imports
 import base64
+import gzip
+import json
 import shlex
 import tarfile
 import tempfile
@@ -16,11 +18,35 @@ from toboggan.core.action import BaseAction
 from toboggan.core.utils import common
 from toboggan.core.utils.transfer import receive_chunks, validate_chunk_size
 
+_COMPRESSION_METHODS = [
+    (
+        "tar",
+        "{cmd} czf - {file} | ",
+        lambda data, dest: _extract_tar(data, dest),
+    ),
+    (
+        "gzip",
+        "{cmd} -c {file} | ",
+        lambda data, dest: dest.write_bytes(gzip.decompress(data)),
+    ),
+]
+
+
+def _extract_tar(data: bytes, dest: Path) -> None:
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = Path(tmp.name)
+    try:
+        with tarfile.open(tmp_path, "r:gz") as tar:
+            tar.extractall(path=dest.parent)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
 
 class DownloadAction(BaseAction):
     """Handles remote file retrieval."""
 
-    DESCRIPTION = "Retrieve a file remotely, compress it, and save it locally."
+    DESCRIPTION = "Retrieve a file remotely, optionally compress it, and save it locally."
 
     def run(
         self,
@@ -28,17 +54,10 @@ class DownloadAction(BaseAction):
         local_path: str | None = None,
         command_size: int | str | None = None,
     ) -> bool:
-        """Attempts to compress, encode, and retrieve a remote file in chunks, saving it locally.
+        """Encode and retrieve a remote file in chunks, saving it locally.
 
-        Args:
-            remote_path (str): Path to the remote file.
-            local_path (str, optional): Path where the file should be saved. If a directory, saves inside.
-                                        If None, saves in the current working directory.
-            command_size (int, optional): Initial chunk size. Defaults to the executor's
-                                         command_max_size; reduced if responses are short.
-
-        Returns:
-            bool: True if the file was successfully downloaded and extracted, False otherwise.
+        Automatically resumes from an existing .part file if the remote
+        staged data still matches.
         """
         try:
             if command_size is not None:
@@ -47,26 +66,27 @@ class DownloadAction(BaseAction):
             logger.error(str(exc))
             return False
 
+        required = ("test", "printf", "base64", "wc", "dd", "rm")
+        compression_names = tuple(name for name, _, _ in _COMPRESSION_METHODS)
         commands = {
             name: self._os_helper.get_command_location(name)
-            for name in ("test", "printf", "tar", "base64", "wc", "dd", "rm")
+            for name in (*required, *compression_names, "md5sum")
         }
-        # base64 is optional: a hex dump can carry the archive instead.
-        missing = [name for name, command in commands.items() if not command and name != "base64"]
+        missing = [name for name in required if not commands[name]]
         if missing:
             logger.error(f"Required download commands unavailable: {', '.join(missing)}")
             return False
 
-        if commands["base64"]:
-            encoder = f"{commands['base64']} -w0"
-            suffix = ".b64"
-        else:
-            encoder = self._hex_encoder()
-            suffix = ".hex"
-            if not encoder:
-                logger.error("Required download commands unavailable: base64, and no od/tr or hexdump fallback.")
-                return False
-            logger.warning("base64 is unavailable on the target: transferring a hex dump instead.")
+        compress_pipe = ""
+        local_decode = None
+        for name, pipe_tpl, decode_fn in _COMPRESSION_METHODS:
+            if commands[name]:
+                compress_pipe = pipe_tpl.format(cmd=commands[name], file=shlex.quote(remote_path))
+                local_decode = decode_fn
+                logger.info(f"Using {name} for compression.")
+                break
+        if local_decode is None:
+            logger.warning("No compression tool available; downloading raw.")
 
         try:
             can_read = self._executor.remote_execute(
@@ -90,44 +110,51 @@ class DownloadAction(BaseAction):
 
         if command_size is None:
             try:
-                command_size = self._executor.ensure_command_max_size()
+                command_size = self._executor.ensure_output_max_size()
             except Exception as exc:
                 logger.error(f"Cannot determine download chunk size: {exc}")
                 return False
 
-        # Determine final local path
         local_destination = Path.cwd() if local_path is None else Path(local_path)
-
         if local_destination.is_dir():
             save_path = local_destination / Path(remote_path).name
         else:
             save_path = local_destination
 
-        logger.info(f"File will be saved to: {save_path}")
+        part_path = save_path.parent / f"{save_path.name}.part"
+        meta_path = save_path.parent / f"{save_path.name}.part.meta"
 
-        # Step 2: Compress and text-encode the remote file
-        random_file_name = common.generate_fixed_length_token(6) + ".tar.gz"
-        remote_archive = f"{self._executor.working_directory}/{random_file_name}"
-        remote_encoded_path = f"{remote_archive}{suffix}"
+        # Check for resumable state.
+        resume_offset, remote_base64_path = self._check_resume(
+            meta_path, part_path, commands, remote_path,
+        )
 
-        encoded_remote = shlex.quote(remote_encoded_path)
+        if remote_base64_path is None:
+            # Fresh download — stage the file remotely.
+            random_file_name = common.generate_fixed_length_token(6) + ".b64"
+            remote_base64_path = f"{self._executor.working_directory}/{random_file_name}"
+
+        encoded_remote = shlex.quote(remote_base64_path)
 
         def read_chunk(offset: int, size: int) -> str:
             return self._executor.remote_execute(
-                command=(f"{commands['dd']} if={encoded_remote} bs=1 skip={offset} count={size} 2>/dev/null"),
+                command=f"{commands['dd']} if={encoded_remote} bs=1 skip={offset} count={size} 2>/dev/null",
                 timeout=30,
                 retry=False,
                 raise_on_failure=True,
                 debug=False,
             )
 
+        interrupted = False
         try:
-            self._executor.remote_execute(
-                command=(f"{commands['tar']} czf - {shlex.quote(remote_path)} | {encoder} > {encoded_remote}"),
-                timeout=60,
-                retry=False,
-                raise_on_failure=True,
-            )
+            if resume_offset == 0:
+                # Encode remote file.
+                if compress_pipe:
+                    encode_cmd = f"{compress_pipe}{commands['base64']} -w0 > {encoded_remote}"
+                else:
+                    encode_cmd = f"{commands['base64']} -w0 {shlex.quote(remote_path)} > {encoded_remote}"
+                self._executor.remote_execute(command=encode_cmd, timeout=60, retry=False, raise_on_failure=True)
+
             wc_output = self._executor.remote_execute(
                 command=f"{commands['wc']} -c < {encoded_remote}",
                 retry=False,
@@ -136,67 +163,137 @@ class DownloadAction(BaseAction):
             if not wc_output or not wc_output.split()[0].isdigit():
                 raise ValueError(f"Failed to retrieve file size for: {remote_path}")
             total_encoded_size = int(wc_output.split()[0])
+
+            # Write metadata so a future run can resume.
+            meta_path.write_text(json.dumps({
+                "remote_staged": remote_base64_path,
+                "remote_path": remote_path,
+                "total_size": total_encoded_size,
+            }), encoding="utf-8")
+
+            if resume_offset > 0:
+                if resume_offset > total_encoded_size:
+                    logger.warning("Part file is larger than remote data; starting fresh.")
+                    resume_offset = 0
+                    part_path.unlink(missing_ok=True)
+                elif resume_offset == total_encoded_size:
+                    logger.info("Part file is complete; decoding.")
+                else:
+                    logger.info(
+                        f"Resuming download at {resume_offset}/{total_encoded_size} bytes "
+                        f"({resume_offset * 100 // total_encoded_size}%)."
+                    )
+
             logger.info(
                 f"Downloading {remote_path} ({total_encoded_size} encoded bytes, "
-                f"initial chunk size {command_size}) to {save_path}.tar.gz"
+                f"chunk size {command_size}) to {save_path}"
             )
 
-            with tempfile.TemporaryDirectory() as temp_dir:
-                encoded_path = Path(temp_dir) / f"download{suffix}"
-                archive_path = Path(temp_dir) / "download.tar.gz"
-                with (
-                    encoded_path.open("wb") as temp_file,
-                    tqdm(
-                        total=total_encoded_size,
-                        unit="B",
-                        unit_scale=True,
-                        desc="Downloading",
-                    ) as progress_bar,
-                ):
-                    receive_chunks(
-                        read_chunk,
-                        temp_file,
-                        total_encoded_size,
-                        command_size,
-                        progress_bar.update,
-                    )
-                encoded_data = encoded_path.read_bytes()
-                archive_path.write_bytes(
-                    base64.b64decode(encoded_data, validate=True)
-                    if commands["base64"]
-                    else bytes.fromhex(encoded_data.decode("ascii"))
+            mode = "ab" if resume_offset > 0 else "wb"
+            with (
+                part_path.open(mode) as part_file,
+                tqdm(
+                    total=total_encoded_size,
+                    initial=resume_offset,
+                    unit="B",
+                    unit_scale=True,
+                    desc="Downloading",
+                ) as progress_bar,
+            ):
+                receive_chunks(
+                    read_chunk,
+                    part_file,
+                    total_encoded_size,
+                    command_size,
+                    progress_bar.update,
+                    start_offset=resume_offset,
                 )
-                with tarfile.open(archive_path, "r:gz") as tar:
-                    tar.extractall(path=local_destination)
-            logger.success(f"File download and extraction completed: {local_destination}")
+
+            # Transfer complete — decode.
+            raw_bytes = base64.b64decode(part_path.read_bytes(), validate=True)
+            if local_decode is not None:
+                local_decode(raw_bytes, save_path)
+            else:
+                save_path.parent.mkdir(parents=True, exist_ok=True)
+                save_path.write_bytes(raw_bytes)
+
+            # Clean up .part and metadata.
+            part_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            logger.success(f"File download completed: {save_path}")
             return True
+
+        except KeyboardInterrupt:
+            interrupted = True
+            logger.warning("Download interrupted; cleaning up.")
+            part_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return False
         except Exception as exc:
             logger.error(f"File download failed: {exc}")
+            if part_path.exists() and part_path.stat().st_size > 0:
+                logger.info(f"Partial data saved to {part_path} — re-run the same command to resume.")
             return False
         finally:
-            try:
-                self._executor.remote_execute(
-                    command=f"{commands['rm']} -f {encoded_remote}", retry=False, raise_on_failure=True, debug=False
-                )
-            except Exception as exc:
-                logger.warning(f"Could not remove remote download data {remote_encoded_path}: {exc}")
+            if interrupted:
+                # Ctrl+C: clean up remote staged file.
+                try:
+                    self._executor.remote_execute(
+                        command=f"{commands['rm']} -f {encoded_remote}",
+                        retry=False, raise_on_failure=True, debug=False,
+                    )
+                except Exception as exc:
+                    logger.warning(f"Could not remove remote staged data {remote_base64_path}: {exc}")
+            # On non-interrupt failure, leave remote staged file for resume.
 
-    def _hex_encoder(self) -> str:
-        """Return a target pipeline writing an unpadded hex dump, or an empty string.
+    def _check_resume(
+        self,
+        meta_path: Path,
+        part_path: Path,
+        commands: dict[str, str],
+        remote_path: str,
+    ) -> tuple[int, str | None]:
+        """Check if a previous partial download can be resumed.
 
-        Chunks are sliced by byte offset and validated against a text alphabet, so
-        the staged dump must hold hex digits only: od pads and wraps its output,
-        hence the tr filter, while hexdump can already format bytes without any
-        separator. Both are POSIX utilities and BusyBox applets.
+        Returns (offset_to_resume_from, remote_staged_path) or (0, None) for fresh.
         """
-        od = self._os_helper.get_command_location("od")
-        tr = self._os_helper.get_command_location("tr")
-        if od and tr:
-            # -v keeps repeated lines, which od would otherwise collapse into "*".
-            return f"{od} -A n -v -t x1 | {tr} -cd '0-9a-f'"
+        if not part_path.exists() or not meta_path.exists():
+            part_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return 0, None
 
-        hexdump = self._os_helper.get_command_location("hexdump")
-        if hexdump:
-            return f"{hexdump} -v -e '/1 \"%02x\"'"
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            staged = meta["remote_staged"]
+            expected_total = meta["total_size"]
+            saved_remote = meta["remote_path"]
+        except (json.JSONDecodeError, KeyError, OSError):
+            logger.warning("Corrupt resume metadata; starting fresh.")
+            part_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return 0, None
 
-        return ""
+        if saved_remote != remote_path:
+            logger.warning("Part file is for a different remote path; starting fresh.")
+            part_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return 0, None
+
+        # Verify remote staged file still exists and matches.
+        try:
+            wc = self._executor.remote_execute(
+                command=f"{commands['wc']} -c < {shlex.quote(staged)} 2>/dev/null",
+                retry=False, raise_on_failure=True, debug=False,
+            ).strip()
+            remote_size = int(wc.split()[0]) if wc and wc.split()[0].isdigit() else 0
+        except Exception:
+            remote_size = 0
+
+        if remote_size != expected_total:
+            logger.warning("Remote staged file missing or changed; starting fresh.")
+            part_path.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            return 0, None
+
+        offset = part_path.stat().st_size
+        return offset, staged
