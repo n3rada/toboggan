@@ -5,7 +5,7 @@ Thank you for improving Toboggan. Keep changes focused, understandable, and comp
 ## Workflow
 
 1. Work on a focused branch.
-2. Before committing, update it from its configured upstream with `git pull --rebase --autostash`.
+2. Before committing, update it from its configured upstream with `git pull --ff-only`. If it refuses because history has diverged, reconcile deliberately rather than forcing a rebase.
 3. Run the relevant tests, or the full suite with `uv run pytest -v`.
 4. Submit a pull request that explains the behavior changed and how it was verified.
 
