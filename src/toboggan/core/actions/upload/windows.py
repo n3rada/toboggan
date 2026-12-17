@@ -105,8 +105,10 @@ class UploadAction(BaseAction):
                 remote_md5 = execute(checksum_cmd).strip()
             except Exception:
                 remote_md5 = ""
-            verify_md5(raw_bytes, remote_md5)
-            logger.success(f"File uploaded and checksum verified: {remote_path}")
+            if verify_md5(raw_bytes, remote_md5):
+                logger.success(f"File uploaded and checksum verified: {remote_path}")
+            else:
+                logger.success(f"File uploaded (no checksum): {remote_path}")
             return True
         except KeyboardInterrupt:
             logger.warning("Upload interrupted; cleaning up staged data.")
