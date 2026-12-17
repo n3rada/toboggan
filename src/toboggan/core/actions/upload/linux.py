@@ -13,6 +13,27 @@ from toboggan.core.action import BaseAction
 from toboggan.core.utils.common import generate_fixed_length_token
 from toboggan.core.utils.transfer import send_chunks, validate_chunk_size, verify_md5
 
+# Bytes rebuilt by a single printf statement of the staged fallback script. Keeping
+# statements small bounds each printf argument instead of relying on the target's ARG_MAX.
+_STATEMENT_BYTES = 512
+
+
+def build_printf_script(data: bytes, printf: str) -> str:
+    r"""Return a shell script that rebuilds data with POSIX printf octal escapes.
+
+    printf expands `\ooo` escapes in its format operand, so a target without
+    base64 can still restore exact bytes, NUL included. Statements are separated
+    with `;` so the staged text never holds a newline, which keeps the chunked
+    transfer byte-for-byte identical to the Base64 path. Formats are double-quoted
+    because the staged text itself travels inside a single-quoted printf argument;
+    `\ooo` survives double quotes untouched, where an unquoted one would not.
+    """
+    statements = []
+    for index in range(0, len(data), _STATEMENT_BYTES):
+        escaped = "".join(f"\\{byte:03o}" for byte in data[index : index + _STATEMENT_BYTES])
+        statements.append(f'{printf} "{escaped}";')
+    return "".join(statements)
+
 
 class UploadAction(BaseAction):
     """Encode and upload a local file, verifying writes and the final checksum."""
@@ -49,15 +70,30 @@ class UploadAction(BaseAction):
                 remote_path += local_file.name
 
         commands = {name: self._os_helper.get_command_location(name) for name in ("printf", "dd", "wc", "base64", "rm")}
-        missing = [name for name, command in commands.items() if not command]
+        # base64 is optional: a printf script can decode the staged data instead.
+        missing = [name for name, command in commands.items() if not command and name != "base64"]
         if missing:
             logger.error(f"Required upload commands unavailable: {', '.join(missing)}")
             return False
 
+        if not commands["base64"]:
+            commands["sh"] = self._os_helper.get_command_location("sh")
+            if not commands["sh"]:
+                logger.error("Required upload commands unavailable: base64, and no sh to run the printf fallback.")
+                return False
+            if "'" in commands["printf"]:
+                # The staged script travels inside a single-quoted printf argument.
+                logger.error(f"Cannot stage a printf fallback script with a quoted location: {commands['printf']}")
+                return False
+            logger.warning("base64 is unavailable on the target: staging a printf octal-escape script instead.")
+
         remote_encoded_path = f"{self._executor.working_directory}/{generate_fixed_length_token(24)}"
         staged = shlex.quote(remote_encoded_path)
         destination = shlex.quote(remote_path)
-        encoded_file = base64.b64encode(raw_bytes).decode("ascii")
+        if commands["base64"]:
+            encoded_file = base64.b64encode(raw_bytes).decode("ascii")
+        else:
+            encoded_file = build_printf_script(raw_bytes, commands["printf"])
 
         def make_command(offset: int, chunk: str) -> str:
             # Without conv=notrunc, dd discards any old tail beyond the seek offset.
@@ -67,7 +103,10 @@ class UploadAction(BaseAction):
                 f"bs=1 seek={offset} 2>/dev/null && {commands['wc']} -c < {staged}"
             )
 
-        decode_cmd = f"{commands['base64']} -d {staged} > {destination}"
+        if commands["base64"]:
+            decode_cmd = f"{commands['base64']} -d {staged} > {destination}"
+        else:
+            decode_cmd = f"{commands['sh']} {staged} > {destination}"
         md5sum = self._os_helper.get_command_location("md5sum")
         checksum_cmd = f"{md5sum} {destination}" if md5sum else None
         cleanup_cmd = f"{commands['rm']} -f {staged}"

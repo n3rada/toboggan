@@ -49,12 +49,24 @@ class DownloadAction(BaseAction):
 
         commands = {
             name: self._os_helper.get_command_location(name)
-            for name in ("test", "printf", "tar", "base64", "wc", "dd", "md5sum", "rm")
+            for name in ("test", "printf", "tar", "base64", "wc", "dd", "rm")
         }
-        missing = [name for name, command in commands.items() if not command]
+        # base64 is optional: a hex dump can carry the archive instead.
+        missing = [name for name, command in commands.items() if not command and name != "base64"]
         if missing:
             logger.error(f"Required download commands unavailable: {', '.join(missing)}")
             return False
+
+        if commands["base64"]:
+            encoder = f"{commands['base64']} -w0"
+            suffix = ".b64"
+        else:
+            encoder = self._hex_encoder()
+            suffix = ".hex"
+            if not encoder:
+                logger.error("Required download commands unavailable: base64, and no od/tr or hexdump fallback.")
+                return False
+            logger.warning("base64 is unavailable on the target: transferring a hex dump instead.")
 
         try:
             can_read = self._executor.remote_execute(
@@ -93,12 +105,12 @@ class DownloadAction(BaseAction):
 
         logger.info(f"File will be saved to: {save_path}")
 
-        # Step 2: Compress and Base64-encode the remote file
+        # Step 2: Compress and text-encode the remote file
         random_file_name = common.generate_fixed_length_token(6) + ".tar.gz"
         remote_archive = f"{self._executor.working_directory}/{random_file_name}"
-        remote_base64_path = f"{remote_archive}.b64"
+        remote_encoded_path = f"{remote_archive}{suffix}"
 
-        encoded_remote = shlex.quote(remote_base64_path)
+        encoded_remote = shlex.quote(remote_encoded_path)
 
         def read_chunk(offset: int, size: int) -> str:
             return self._executor.remote_execute(
@@ -111,9 +123,7 @@ class DownloadAction(BaseAction):
 
         try:
             self._executor.remote_execute(
-                command=(
-                    f"{commands['tar']} czf - {shlex.quote(remote_path)} | {commands['base64']} -w0 > {encoded_remote}"
-                ),
+                command=(f"{commands['tar']} czf - {shlex.quote(remote_path)} | {encoder} > {encoded_remote}"),
                 timeout=60,
                 retry=False,
                 raise_on_failure=True,
@@ -132,7 +142,7 @@ class DownloadAction(BaseAction):
             )
 
             with tempfile.TemporaryDirectory() as temp_dir:
-                encoded_path = Path(temp_dir) / "download.b64"
+                encoded_path = Path(temp_dir) / f"download{suffix}"
                 archive_path = Path(temp_dir) / "download.tar.gz"
                 with (
                     encoded_path.open("wb") as temp_file,
@@ -150,7 +160,12 @@ class DownloadAction(BaseAction):
                         command_size,
                         progress_bar.update,
                     )
-                archive_path.write_bytes(base64.b64decode(encoded_path.read_bytes(), validate=True))
+                encoded_data = encoded_path.read_bytes()
+                archive_path.write_bytes(
+                    base64.b64decode(encoded_data, validate=True)
+                    if commands["base64"]
+                    else bytes.fromhex(encoded_data.decode("ascii"))
+                )
                 with tarfile.open(archive_path, "r:gz") as tar:
                     tar.extractall(path=local_destination)
             logger.success(f"File download and extraction completed: {local_destination}")
@@ -164,4 +179,24 @@ class DownloadAction(BaseAction):
                     command=f"{commands['rm']} -f {encoded_remote}", retry=False, raise_on_failure=True, debug=False
                 )
             except Exception as exc:
-                logger.warning(f"Could not remove remote download data {remote_base64_path}: {exc}")
+                logger.warning(f"Could not remove remote download data {remote_encoded_path}: {exc}")
+
+    def _hex_encoder(self) -> str:
+        """Return a target pipeline writing an unpadded hex dump, or an empty string.
+
+        Chunks are sliced by byte offset and validated against a text alphabet, so
+        the staged dump must hold hex digits only: od pads and wraps its output,
+        hence the tr filter, while hexdump can already format bytes without any
+        separator. Both are POSIX utilities and BusyBox applets.
+        """
+        od = self._os_helper.get_command_location("od")
+        tr = self._os_helper.get_command_location("tr")
+        if od and tr:
+            # -v keeps repeated lines, which od would otherwise collapse into "*".
+            return f"{od} -A n -v -t x1 | {tr} -cd '0-9a-f'"
+
+        hexdump = self._os_helper.get_command_location("hexdump")
+        if hexdump:
+            return f"{hexdump} -v -e '/1 \"%02x\"'"
+
+        return ""
