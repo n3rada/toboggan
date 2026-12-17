@@ -64,8 +64,10 @@ class Executor(metaclass=SingletonMeta):
         else:
             self._os_helper = WindowsHelper(self)
 
-        self._command_max_size = 2048  # Default chunk size for remote commands
+        self._command_max_size = 2048  # Default chunk size for remote commands (input)
         self._command_max_size_configured = False
+        self._output_max_size = 2048  # Default chunk size for remote output (download)
+        self._output_max_size_configured = False
 
         self.__action_manager = action.ActionsManager(target_os=self.__os)
 
@@ -248,15 +250,39 @@ class Executor(metaclass=SingletonMeta):
         logger.info(f"Command max size set to: {self._command_max_size} bytes")
 
     def ensure_command_max_size(self) -> int:
-        """Probe once when a transfer needs a size that has not been configured."""
+        """Probe once when an upload needs a size that has not been configured."""
         if not self._command_max_size_configured:
-            logger.info("Probing command size before file transfer.")
+            logger.info("Probing input command size before file transfer.")
             size = self.calculate_max_command_size()
             if size <= 0:
                 raise ValueError("Could not determine command size; set !size or a transfer override.")
             self._command_max_size = size
             self._command_max_size_configured = True
         return self._command_max_size
+
+    @property
+    def output_max_size(self) -> int:
+        """Maximum output size the execution channel can return."""
+        return self._output_max_size
+
+    @output_max_size.setter
+    def output_max_size(self, size: int) -> None:
+        if size <= 0:
+            raise ValueError("Output size must be a positive integer.")
+        self._output_max_size = size
+        self._output_max_size_configured = True
+        logger.info(f"Output max size set to: {self._output_max_size} bytes")
+
+    def ensure_output_max_size(self) -> int:
+        """Probe once when a download needs an output size that has not been configured."""
+        if not self._output_max_size_configured:
+            logger.info("Probing output size before file transfer.")
+            size = self.calculate_max_output_size()
+            if size <= 0:
+                raise ValueError("Could not determine output size; set !size or a transfer override.")
+            self._output_max_size = size
+            self._output_max_size_configured = True
+        return self._output_max_size
 
     # Properties
     @property
@@ -458,7 +484,7 @@ class Executor(metaclass=SingletonMeta):
         finally:
             self._working_directory = None
 
-    def calculate_max_command_size(self, min_size=10, max_size=262144) -> int:
+    def calculate_max_command_size(self, min_size=10, max_size=4194304) -> int:
         """Determine the maximum command chunk size accepted by the remote shell.
 
         First tries the maximum size directly, then falls back to binary search if needed.
@@ -482,23 +508,22 @@ class Executor(metaclass=SingletonMeta):
         def test_command_size(size: int) -> tuple[bool, int]:
             """Test if a command of given size works without truncation.
 
-            Returns:
-                tuple[bool, int]: (success, actual_size)
-                - success: True if output is complete, False if truncated
-                - actual_size: The deduced actual size based on marker or output length
+            Uses start and end markers around junk padding. Both markers
+            present means the full command round-tripped. A partial end
+            marker lets us deduce the exact truncation point. Output that
+            contains neither marker is treated as an error response from
+            the execution backend and ignored for sizing purposes.
             """
-            # Use a distinctive marker at the end to verify output isn't truncated
-            marker = "ENDMARKER"
-            marker_len = len(marker)
-
-            # Calculate junk size: total - "echo " - marker
-            junk_size = size - len("echo ") - marker_len
+            start_marker = "TBGSTART"
+            end_marker = "TBGEND"
+            overhead = len("echo ") + len(start_marker) + len(end_marker)
+            junk_size = size - overhead
 
             if junk_size < 0:
                 return False, 0
 
             junk = "A" * junk_size
-            cmd = f"echo {junk}{marker}"
+            cmd = f"echo {start_marker}{junk}{end_marker}"
 
             try:
                 result = self.remote_execute(
@@ -509,40 +534,30 @@ class Executor(metaclass=SingletonMeta):
                     debug=False,
                 )
 
-                # Check if the output ends with our marker (strip whitespace)
-                output_stripped = result.strip()
+                output = result.strip()
 
-                if output_stripped.endswith(marker):
-                    # Full marker present - no truncation
+                # Neither marker present — the output is not from our echo
+                # (error page, WAF block, module-level failure, etc.).
+                if start_marker not in output:
+                    logger.debug(f"No start marker at {size} bytes — output is not from our probe.")
+                    return False, 0
+
+                if output.endswith(end_marker):
                     return True, size
 
-                # Check for partial marker to deduce actual size
-                for i in range(len(marker) - 1, 0, -1):
-                    partial_marker = marker[:i]
-                    if output_stripped.endswith(partial_marker):
-                        # Found partial marker - calculate actual size
-                        chars_missing = len(marker) - i
-                        actual_size = size - chars_missing
-                        logger.debug(
-                            f"Partial marker detected: '{partial_marker}' "
-                            f"({i}/{len(marker)} chars) - deduced size: {actual_size} bytes"
-                        )
+                # Partial end marker — deduce exact truncation point.
+                for i in range(len(end_marker) - 1, 0, -1):
+                    if output.endswith(end_marker[:i]):
+                        actual_size = size - (len(end_marker) - i)
+                        logger.debug(f"Partial end marker ({i}/{len(end_marker)} chars) — deduced {actual_size} bytes.")
                         return False, actual_size
 
-                # No marker found - use output length to estimate upper bound for binary search
-                # This is unreliable as final answer but useful to narrow search space
-                output_len = len(output_stripped)
-                if output_len > 0:
-                    # Account for "echo " command overhead (5 chars)
-                    estimated_size = output_len + len("echo ")
-                    logger.debug(
-                        f"No marker found - output length: {output_len} chars, "
-                        f"estimated upper bound: {estimated_size} bytes (for search optimization)"
-                    )
-                    return False, estimated_size
-
-                logger.debug(f"No output at {size} bytes")
-                return False, 0
+                # Start marker present but no end marker at all — truncated
+                # somewhere in the junk. Use output length as estimate.
+                output_len = len(output)
+                estimated_size = output_len + len("echo ")
+                logger.debug(f"Start marker present, no end marker — estimated upper bound: {estimated_size} bytes.")
+                return False, estimated_size
 
             except Exception as e:
                 logger.debug(f"Exception at {size} bytes: {e}")
@@ -606,7 +621,6 @@ class Executor(metaclass=SingletonMeta):
                     if verify_success:
                         best = actual_size_aligned
                         logger.success(f"Verified deduced size: {best} bytes")
-                        # Deduced size verified - this is our answer
                         return best
                     else:
                         logger.debug(f"Deduced size {actual_size_aligned} verification failed")
@@ -624,6 +638,80 @@ class Executor(metaclass=SingletonMeta):
         else:
             logger.error("Could not determine a working command size")
 
+        return best
+
+    def calculate_max_output_size(self, min_size=64, max_size=16777216) -> int:
+        """Determine the maximum output the execution channel can return.
+
+        Sends a short command that produces N bytes of output and checks
+        whether the response is truncated, using the same dual-marker
+        approach as the input probe.
+        """
+
+        def align_size(size: int) -> int:
+            if size >= 1024:
+                return (size // 1024) * 1024
+            return size
+
+        max_size = align_size(max_size)
+        start_marker = "TBGSTART"
+        end_marker = "TBGEND"
+
+        def test_output_size(size: int) -> tuple[bool, int]:
+            # printf repeats 'A' to fill the gap between markers.
+            fill = size - len(start_marker) - len(end_marker)
+            if fill < 0:
+                return False, 0
+            # Use printf to avoid shell argument limits — the command itself is small.
+            cmd = f"printf '{start_marker}%0.s' && printf 'A%.0s' $(seq 1 {fill}) && printf '{end_marker}'"
+            try:
+                result = self.remote_execute(cmd, timeout=30, retry=False, raise_on_failure=True, debug=False)
+            except Exception as e:
+                logger.debug(f"Output probe exception at {size}: {e}")
+                return False, 0
+
+            output = result.strip()
+            if start_marker not in output:
+                logger.debug(f"No start marker in output at {size} — not our probe output.")
+                return False, 0
+            if output.endswith(end_marker):
+                return True, size
+            # Truncated — estimate from output length.
+            return False, len(output)
+
+        logger.info(f"Trying maximum output size: {max_size} bytes")
+        success, actual = test_output_size(max_size)
+        if success:
+            logger.success(f"Maximum output size {max_size} bytes works!")
+            return max_size
+
+        low = min_size
+        high = max_size
+        best = 0
+
+        if actual > 0:
+            estimated_upper = align_size(actual * 2)
+            if estimated_upper < max_size:
+                high = estimated_upper
+                logger.info(f"Output truncated around {actual} bytes — narrowing search to {low}-{high}")
+
+        logger.info(f"Binary search range: {low} to {high} bytes")
+        while low <= high:
+            mid = align_size((low + high) // 2)
+            if mid == best or mid < low:
+                break
+            logger.info(f"Trying output size: {mid} bytes")
+            success, actual = test_output_size(mid)
+            if success:
+                best = mid
+                low = mid + (1024 if mid >= 1024 else 64)
+            else:
+                high = mid - (1024 if mid >= 1024 else 64)
+
+        if best > 0:
+            logger.success(f"Final maximum output size: {best} bytes")
+        else:
+            logger.error("Could not determine a working output size")
         return best
 
     # Private methods
