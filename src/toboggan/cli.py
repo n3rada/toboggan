@@ -303,20 +303,35 @@ def main() -> int:
     elif args.module:
         logger.info(f"Use provided module: '{args.module}'")
 
-        wrapper = ModuleWrapper(args.module)
+        try:
+            wrapper = ModuleWrapper(args.module, load=False)
+        except Exception as e:
+            logger.error(f"Failed to read module '{args.module}': {e}")
+            logger.debug("Full error:", exc_info=True)
+            return 1
+
+        # Check dependencies statically, before executing any of the module's code.
+        deps = wrapper.get_dependencies()
+        if deps["missing"]:
+            logger.error(f"Cannot import module due to missing imports: {', '.join(deps['missing'])}")
+            logger.warning("Inject the dependencies or install toboggan globally")
+            return 1
+        if deps["unsatisfied"]:
+            logger.error(f"Module declares unsatisfied requirements: {', '.join(deps['unsatisfied'])}")
+            logger.warning(f"Install them, e.g. 'uv pip install {' '.join(deps['unsatisfied'])}'")
+            return 1
+
+        # Only now execute the module, then validate its execute() signature.
+        try:
+            execution_module = wrapper.load()
+        except Exception as e:
+            logger.error(f"Failed to load module '{args.module}': {e}")
+            logger.debug("Full error:", exc_info=True)
+            return 1
 
         if not wrapper.has_args("execute", ["command", "timeout"]):
             logger.error("Provided module does not implement required 'execute(command, timeout)' function.")
             return 1
-
-        # Verify that the module can be imported correctly
-        deps = wrapper.get_dependencies()
-        if deps["missing"]:
-            logger.error(f"Cannot import module due to missing dependencies: {', '.join(deps['missing'])}")
-            logger.warning("Inject the dependencies or install toboggan globally")
-            return 1
-
-        execution_module = wrapper.module
 
     if args.base64:
         logger.info("Base64 wrapping enabled: every command will be base64-encoded before reaching execute().")

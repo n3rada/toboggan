@@ -1,5 +1,5 @@
 [build-system]
-requires = ["uv_build>=0.11.8"]
+requires = ["uv_build>=0.13.17,<0.14.0"]
 build-backend = "uv_build"
 
 [project]
@@ -9,9 +9,10 @@ description = "Upgrade any RCE primitive to a semi-interactive session, with an 
 authors = [
     { name = "n3rada", email = "72791564+n3rada@users.noreply.github.com" }
 ]
-license = { text = "GPL-3.0-or-later" }
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 readme = "README.md"
-requires-python = ">=3.11,<4.0"
+requires-python = ">=3.11"
 
 keywords = [
     "post-exploitation", "web-shell", "rce", "command-injection", "blind-rce",
@@ -27,9 +28,9 @@ classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -43,7 +44,7 @@ dependencies = [
     "httpx>=0.28.1",
     "loguru>=0.7.3",
     "lxml>=6.1.1",
-    "modwrap>=1.1.7",
+    "modwrap>=2.0.0",
     "prompt-toolkit>=3.0.52",
     "pycryptodomex>=3.23.0",
     "tqdm>=4.67.3",
