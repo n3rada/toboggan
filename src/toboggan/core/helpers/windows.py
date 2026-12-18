@@ -58,6 +58,20 @@ class WindowsHelper(base.OSHelperBase):
 
         return ""
 
+    def format_cd_prefix(self, path: str) -> str:
+        if self.__shell_type == "powershell":
+            return f"cd '{path}'; "
+        return f'cd /d "{path}" && '
+
+    def resolve_cd_command(self, target_path: str) -> str:
+        if self.__shell_type == "powershell":
+            if target_path:
+                return f"cd '{target_path}'; $pwd.Path"
+            return "cd $env:USERPROFILE; $pwd.Path"
+        if target_path:
+            return f'cd /d "{target_path}" && cd'
+        return "cd %USERPROFILE% && cd"
+
     def format_working_directory(self) -> str:
         """Generate a stealthy temp directory path for Windows."""
         # Define base directories and their corresponding naming patterns

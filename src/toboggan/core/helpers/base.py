@@ -40,6 +40,16 @@ class OSHelperBase(ABC):
         """Return the current user on the remote system."""
         raise NotImplementedError()
 
+    @abstractmethod
+    def format_cd_prefix(self, path: str) -> str:
+        """Return a command prefix that changes to the given directory before execution."""
+        raise NotImplementedError()
+
+    @abstractmethod
+    def resolve_cd_command(self, target_path: str) -> str:
+        """Return a command that changes to *target_path* and prints the resolved absolute path."""
+        raise NotImplementedError()
+
     @property
     def stdin_path(self) -> str:
         """Return the path used for stdin redirection."""

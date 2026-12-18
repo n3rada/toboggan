@@ -40,8 +40,16 @@ class LinuxHelper(base.OSHelperBase):
         logger.trace("Initialized LinuxHelper.")
 
     def get_current_user(self) -> str:
-        """Return the current user via ``id -un`` (POSIX, always available)."""
-        return self._executor.remote_execute(command="id -un").strip()
+        """Return the current user via ``id -un``, resolving id like any other binary.
+
+        id is POSIX-mandated, so a failed lookup is not fatal: the bare name is
+        then sent and left to the target shell to resolve through its PATH.
+        """
+        id_path = self.get_command_location("id")
+        if not id_path:
+            logger.debug("id binary not located, falling back to the bare 'id' command")
+            id_path = "id"
+        return self._executor.remote_execute(command=f"{id_path} -un").strip()
 
     def get_hostname(self) -> str:
         """Return the hostname, falling back to cat /proc when the binary is absent."""
@@ -186,6 +194,14 @@ class LinuxHelper(base.OSHelperBase):
     def get_current_path(self) -> str:
         """Return the current working directory via pwd."""
         return self._executor.remote_execute(command="pwd").strip()
+
+    def format_cd_prefix(self, path: str) -> str:
+        return f"cd {shlex.quote(path)} && "
+
+    def resolve_cd_command(self, target_path: str) -> str:
+        if target_path:
+            return f"cd {shlex.quote(target_path)} && pwd"
+        return "cd && pwd"
 
     def is_shell_prompt_in(self, stdout_pathput: str) -> bool:
         """Detects if the command output is a shell prompt.
