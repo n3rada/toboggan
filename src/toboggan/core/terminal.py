@@ -2,8 +2,10 @@
 
 # Built-in imports
 import os
+import posixpath
 import re
 import shlex
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -15,21 +17,50 @@ from prompt_toolkit.auto_suggest import AutoSuggestFromHistory, ThreadedAutoSugg
 from prompt_toolkit.completion import Completer, Completion
 from prompt_toolkit.cursor_shapes import CursorShape
 from prompt_toolkit.document import Document
+from prompt_toolkit.formatted_text import ANSI
 from prompt_toolkit.history import FileHistory, InMemoryHistory, ThreadedHistory
 
 from .action import NamedPipe
 from .executor import Executor
+from .filemap import RemoteFileMap
+from .utils.navigator import LoaderError, browse_tree as _browse_tree
 
 # Local library imports
 from .utils import logbook
 
 
-class TerminalCompleter(Completer):
-    """Completer for terminal commands and actions."""
+class _FileMapLoader:
+    """Adapter bridging a RemoteFileMap to the navigator's Loader protocol."""
 
-    def __init__(self, prefix: str, executor: Executor):
+    def __init__(self, filemap: RemoteFileMap):
+        self._filemap = filemap
+
+    def list(self, path: str) -> list[tuple[str, str, bool]]:
+        clean = posixpath.normpath(path.rstrip("/") or "/")
+        bucket = self._filemap._listings.get(clean)
+        if bucket is None:
+            raise LoaderError("not explored yet — ls this directory to cache it")
+        result = []
+        for name, is_dir in sorted(bucket.items()):
+            child = posixpath.join(clean, name)
+            if is_dir is not False:
+                result.append((name, child + "/", True))
+            else:
+                result.append((name, child, False))
+        return result
+
+    def read(self, path: str) -> str:
+        raise LoaderError("no content cached — cat this file to see it")
+
+
+class TerminalCompleter(Completer):
+    """Completer for terminal commands, actions, and remote filesystem paths."""
+
+    def __init__(self, prefix: str, executor: Executor, filemap: RemoteFileMap, cwd_fn: callable):
         self._prefix = prefix
         self._executor = executor
+        self._filemap = filemap
+        self._cwd_fn = cwd_fn
 
         # Built-in commands with descriptions (including aliases)
         self._builtins = {
@@ -45,29 +76,29 @@ class TerminalCompleter(Completer):
             "paths": "Show custom paths and command location cache",
             "obfuscate": "Toggle command obfuscation on/off",
             "b64": "Toggle base64 wrapping of commands before execute()",
+            "map": "Show cached remote filesystem tree",
         }
 
     def get_completions(self, document: Document, complete_event) -> Iterable[Completion]:
-        """Yield completions for built-in commands and available actions."""
+        """Yield completions for built-in commands, actions, and remote paths."""
         text = document.text_before_cursor
 
-        # If text is empty or doesn't start with prefix, no completions
-        if not text or not text.startswith(self._prefix):
+        if not text:
             return
 
-        # Remove prefix for processing
-        text = text[len(self._prefix) :].lstrip()
+        if text.startswith(self._prefix):
+            yield from self._complete_builtins(text)
+            return
 
-        # Get all available actions
+        yield from self._complete_paths(text)
+
+    def _complete_builtins(self, text: str) -> Iterable[Completion]:
+        text = text[len(self._prefix) :].lstrip()
         available_actions = self._executor.action_manager.get_actions()
 
-        # If no text entered yet, suggest all commands and actions
         if not text:
-            # Suggest built-in commands
             for cmd, desc in self._builtins.items():
                 yield Completion(cmd, start_position=0, display_meta=desc)
-
-            # Suggest available actions
             for action_name, action_info in available_actions.items():
                 yield Completion(
                     action_name,
@@ -76,7 +107,6 @@ class TerminalCompleter(Completer):
                 )
             return
 
-        # If text entered, filter suggestions
         for cmd, desc in self._builtins.items():
             if cmd.startswith(text):
                 yield Completion(cmd[len(text) :], display_meta=desc)
@@ -87,6 +117,39 @@ class TerminalCompleter(Completer):
                     action_name[len(text) :],
                     display_meta=action_info.get("description", "No description available"),
                 )
+
+    def _complete_paths(self, text: str) -> Iterable[Completion]:
+        """Complete remote filesystem paths from the cached filemap."""
+        parts = text.split()
+        if not parts:
+            return
+
+        is_cd = parts[0] == "cd"
+
+        if text.endswith(" "):
+            partial = ""
+            replace_len = 0
+        elif len(parts) >= 2:
+            partial = parts[-1]
+            replace_len = len(partial)
+        else:
+            return
+
+        cwd = self._cwd_fn()
+        matches = self._filemap.completions(partial, cwd, dirs_only=is_cd)
+
+        if "/" in partial:
+            prefix_in_dir = partial.rsplit("/", 1)[1]
+        else:
+            prefix_in_dir = partial
+
+        for name, is_dir in matches:
+            suffix = "/" if is_dir else ""
+            yield Completion(
+                name + suffix,
+                start_position=-len(prefix_in_dir),
+                display=name + suffix,
+            )
 
 
 class Terminal:
@@ -111,6 +174,8 @@ class Terminal:
             history: Whether to enable persistent command history (default: False).
             log_level: Initial logging level (default: 'INFO').
         """
+        filemap_path = None
+
         if history:
             # Store history alongside logs in XDG_STATE_HOME
             if os.name == "nt":
@@ -135,9 +200,22 @@ class Terminal:
             history_backend = ThreadedHistory(FileHistory(str(self.__history_file)))
             logger.info(f"Persistent command history: {self.__history_file}")
 
+            filemap_path = self.__history_dir / f"{executor.target.hostname}_filemap.json"
+
         else:
             history_backend = ThreadedHistory(InMemoryHistory())
             logger.info("In-memory command history (use --history to persist).")
+
+        self.__target = executor.target
+        self.__executor = executor
+        self.__prefix = prefix
+
+        self.__user_has_cd = False
+        self.__prev_pwd = None
+        self.__chaining_supported: bool | None = None
+        self.__filemap = RemoteFileMap(persist_path=filemap_path)
+
+        self.__log_level = log_level
 
         # Create prompt session with completer
         self.__prompt_session = PromptSession(
@@ -147,14 +225,10 @@ class Terminal:
             wrap_lines=True,
             auto_suggest=ThreadedAutoSuggest(auto_suggest=AutoSuggestFromHistory()),
             history=history_backend,
-            completer=TerminalCompleter(prefix, executor),
+            completer=TerminalCompleter(
+                prefix, executor, self.__filemap, lambda: self.__target.pwd or "/"
+            ),
         )
-
-        self.__target = executor.target
-        self.__executor = executor
-        self.__prefix = prefix
-
-        self.__log_level = log_level
 
     # Private Methods
     def _exit(self) -> bool:
@@ -171,6 +245,7 @@ class Terminal:
             self.__executor.os_helper.stop_named_pipe()
             return False
 
+        self.__filemap.save()
         self.__executor.delete_working_directory()
         return True
 
@@ -193,7 +268,9 @@ class Terminal:
         try:
             while True:
                 try:
-                    user_input = self.__prompt_session.prompt(message=self.__prompt())
+                    user_input = self.__prompt_session.prompt(
+                        message=self.__prompt(), rprompt=self.__rprompt
+                    )
                     if not user_input:
                         continue
                 except EOFError:
@@ -219,8 +296,25 @@ class Terminal:
                             self.__executor.os_helper.fifo_execute(user_input)
                             continue
 
+                        # Intercept standalone cd commands
+                        stripped = user_input.strip()
                         try:
-                            if result := self.__executor.remote_execute(command=user_input):
+                            parts = shlex.split(stripped)
+                        except ValueError:
+                            parts = stripped.split(maxsplit=1)
+
+                        if parts and parts[0] == "cd" and len(parts) <= 2:
+                            self.__handle_cd(parts)
+                            continue
+
+                        # Prepend cd prefix when the user has changed directory
+                        command = user_input
+                        if self.__user_has_cd and self.__target.pwd:
+                            command = self.__executor.os_helper.format_cd_prefix(self.__target.pwd) + command
+
+                        try:
+                            if result := self.__executor.remote_execute(command=command):
+                                self.__feed_filemap(user_input, result)
                                 print(result)
 
                             continue
@@ -378,6 +472,14 @@ class Terminal:
                         except Exception as e:
                             logger.error(f"Paths command failed: {e}")
 
+                        continue
+
+                    if command == "map":
+                        root = raw_args[0] if raw_args else "/"
+                        if self.__filemap.entry_count == 0:
+                            logger.info("Filesystem map is empty — explore with ls first.")
+                        else:
+                            self.__browse_filemap(root)
                         continue
 
                     try:
@@ -589,6 +691,11 @@ class Terminal:
             f"{ansi_ljust(f'{GREEN}b64{RESET}', max_action_length)} → "
             f"{CYAN}Toggle base64 wrapping of commands before execute().{RESET}"
         )
+        lines.append(
+            f"{ansi_ljust(f'{GREEN}map{RESET}', max_action_length)} → "
+            f"{CYAN}Browse the cached remote filesystem map.{RESET}"
+        )
+        lines.append("\tParameters: [root_path] (optional, default /)")
 
         return "\n".join(lines)
 
@@ -871,6 +978,159 @@ class Terminal:
             logger.success(f" Cleared {cache_size} cached command location(s)")
         else:
             logger.info(" Command cache is already empty")
+
+    def __check_chaining(self) -> bool:
+        """Verify the execution module supports command chaining. Probes once, caches."""
+        if self.__chaining_supported is True:
+            return True
+        if self.__chaining_supported is False:
+            logger.warning("cd unavailable (no command chaining support)")
+            return False
+
+        # Test with the same chaining syntax the OS helper produces
+        test_cmd = self.__executor.os_helper.format_cd_prefix("/") + "echo TBG_CHAIN_OK"
+        try:
+            result = self.__executor.remote_execute(command=test_cmd, retry=False).strip()
+            self.__chaining_supported = "TBG_CHAIN_OK" in result
+        except Exception:
+            self.__chaining_supported = False
+
+        if not self.__chaining_supported:
+            logger.error(
+                "cd unavailable: execution module does not support command chaining. "
+                "Each command runs in isolation without directory context."
+            )
+        return self.__chaining_supported
+
+    def __handle_cd(self, parts: list[str]) -> None:
+        """Resolve a cd command remotely and update the logical working directory."""
+        if not self.__check_chaining():
+            return
+
+        target_path = parts[1] if len(parts) > 1 else ""
+        was_dash = target_path == "-"
+
+        if was_dash:
+            if not self.__prev_pwd:
+                logger.warning("cd: OLDPWD not set")
+                return
+            target_path = self.__prev_pwd
+
+        resolve_cmd = self.__executor.os_helper.resolve_cd_command(target_path)
+
+        try:
+            result = self.__executor.remote_execute(command=resolve_cmd).strip()
+        except Exception:
+            logger.warning(f"cd: failed to resolve '{target_path or '~'}'")
+            return
+
+        if not result:
+            logger.warning(f"cd: {target_path or '~'}: No such file or directory")
+            return
+
+        # Detect shell error messages that leaked into stdout
+        result_lower = result.lower()
+        if "not a directory" in result_lower or "not a folder" in result_lower:
+            logger.warning(f"cd: {target_path}: Not a directory")
+            return
+
+        # Validate the result looks like an absolute path
+        if self.__target.os == "linux" and not result.startswith("/"):
+            if "no such file" in result_lower or "not found" in result_lower:
+                logger.warning(f"cd: {target_path}: No such file or directory")
+            else:
+                logger.warning(f"cd: {target_path}: failed to change directory")
+            return
+        if self.__target.os == "windows" and not (len(result) >= 2 and result[1] == ":" or result.startswith("\\\\")):
+            logger.warning(f"cd: {target_path}: failed to change directory")
+            return
+
+        self.__prev_pwd = self.__target.pwd
+        self.__target.pwd = result
+        self.__user_has_cd = True
+        self.__filemap.mark_directory(result)
+
+        if was_dash:
+            print(result)
+
+    def __browse_filemap(self, root: str) -> None:
+        """Open the navigator TUI to browse the cached filesystem map."""
+        loader = _FileMapLoader(self.__filemap)
+        root_path = posixpath.normpath(root.rstrip("/") or "/")
+
+        try:
+            root_entries = loader.list(root_path + "/")
+        except LoaderError:
+            logger.error(f"'{root}' is not in the cached map — ls it first.")
+            return
+
+        logger.info(
+            f"Filesystem map: {self.__filemap.entry_count} entries "
+            f"across {self.__filemap.directory_count} directories"
+        )
+
+        if not sys.stdin.isatty():
+            print(self.__filemap.render_tree(root_path))
+            return
+
+        logger.info("Opening filesystem browser (q or Esc to quit).")
+        hostname = self.__target.hostname or "target"
+        logger.disable("toboggan")
+        try:
+            _browse_tree(root_path + "/", loader, root_entries, title=f"{hostname}:")
+        finally:
+            logger.enable("toboggan")
+
+    def __feed_filemap(self, user_input: str, output: str) -> None:
+        """Opportunistically parse ls output and feed it into the filemap."""
+        stripped = user_input.strip()
+        try:
+            parts = shlex.split(stripped)
+        except ValueError:
+            return
+        if not parts or parts[0] != "ls":
+            return
+
+        # Determine which directory was listed
+        path_args = [p for p in parts[1:] if not p.startswith("-")]
+        if len(path_args) > 1:
+            return
+        target = path_args[0] if path_args else None
+
+        cwd = self.__target.pwd or "/"
+        if target is None:
+            listed_dir = cwd
+        elif not target.startswith("/"):
+            listed_dir = posixpath.normpath(posixpath.join(cwd, target))
+        else:
+            listed_dir = target
+
+        entries = RemoteFileMap.parse_ls_output(output)
+        if entries:
+            self.__filemap.update(listed_dir, entries)
+            self.__filemap.mark_directory(listed_dir)
+
+    def __rprompt(self) -> str | ANSI:
+        """Dynamic right-prompt showing remaining command budget."""
+        if not self.__executor.command_max_size_configured:
+            return ""
+        overhead = (
+            len(self.__executor.os_helper.format_cd_prefix(self.__target.pwd))
+            if self.__user_has_cd and self.__target.pwd
+            else 0
+        )
+        budget = self.__executor.command_max_size - overhead
+        try:
+            typed = len(self.__prompt_session.app.current_buffer.text)
+        except Exception:
+            typed = 0
+        remaining = budget - typed
+
+        if remaining < 50:
+            return ANSI(f"\033[91m[{remaining}]\033[0m")
+        if remaining < 200:
+            return ANSI(f"\033[93m[{remaining}]\033[0m")
+        return ANSI(f"\033[2m[{remaining}]\033[0m")
 
     def __prompt(self) -> str:
         """Generate a dynamic shell prompt based on available target information.
