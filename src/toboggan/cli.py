@@ -15,7 +15,7 @@ from modwrap import ModuleWrapper
 
 # Local library imports
 from . import __version__, banner
-from .core import executor, terminal
+from .core import executor, runner, terminal
 from .core.utils import common, logbook
 
 # Directory where built-in handlers are stored
@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     source_group = execution_group.add_mutually_exclusive_group(required=False)
 
     source_group.add_argument(
-        "--exec-wrapper",
+        "--cmd-wrapper",
         type=str,
         help="Shell command template with placeholder ||cmd|| (e.g., 'sh -c \"||cmd||\"').",
     )
@@ -202,6 +202,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Set the logging level explicitly.",
     )
 
+    # Non-interactive mode
+    runner_group = parser.add_argument_group(
+        "Non-interactive Mode", "Run commands or actions without an interactive terminal."
+    )
+
+    runner_group.add_argument(
+        "-x",
+        "--exec",
+        type=str,
+        action="append",
+        dest="exec_commands",
+        metavar="CMD",
+        help="Execute CMD and exit. Repeatable. Prefix with ! for actions (e.g. -x '!ps').",
+    )
+
+    runner_group.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="Output results as NDJSON (one JSON object per command). Implies --quiet.",
+    )
+
+    runner_group.add_argument(
+        "--quiet",
+        action="store_true",
+        default=False,
+        help="Suppress banner and informational log output (sets log level to WARNING).",
+    )
+
     return parser
 
 
@@ -225,6 +254,10 @@ def split_module_args(parser: argparse.ArgumentParser, raw_argv: list[str]) -> t
     """
     args, extras = parser.parse_known_args(raw_argv)
     if "--" in raw_argv:
+        # parse_known_args may leave the "--" sentinel in extras when
+        # other optional arguments (e.g. -x) are consumed before it.
+        if extras and extras[0] == "--":
+            extras = extras[1:]
         return args, extras
     if extras:
         parser.error(f"unrecognized arguments: {' '.join(extras)}")
@@ -233,15 +266,20 @@ def split_module_args(parser: argparse.ArgumentParser, raw_argv: list[str]) -> t
 
 def main() -> int:
     """Parse arguments, initialize the executor, and run the terminal session."""
-    print(banner.display_banner())
-
     parser = build_parser()
     args, module_argv = split_module_args(parser, sys.argv[1:])
 
     # Show help if no cli args provided
     if len(sys.argv) <= 1:
+        print(banner.display_banner())
         parser.print_help()
         return 1
+
+    headless = bool(args.exec_commands)
+    quiet = args.quiet or args.json or headless
+
+    if not quiet:
+        print(banner.display_banner())
 
     # Determine log level: --log-level takes precedence, then --debug, then --trace, then default INFO
     if args.log_level:
@@ -250,6 +288,8 @@ def main() -> int:
         log_level = "TRACE"
     elif args.debug:
         log_level = "DEBUG"
+    elif quiet:
+        log_level = "WARNING"
     else:
         log_level = "INFO"
 
@@ -272,42 +312,43 @@ def main() -> int:
 
         logger.info(f"Proxy set to {args.proxy}")
 
-    try:
-        with httpx.Client(verify=False, http1=True, http2=False) as client:
-            start_time = time.perf_counter()
-            response = client.get("https://api.ipify.org?format=json", timeout=15)
-            rtt = time.perf_counter() - start_time
+    if not quiet:
+        try:
+            with httpx.Client(verify=False, http1=True, http2=False) as client:
+                start_time = time.perf_counter()
+                response = client.get("https://api.ipify.org?format=json", timeout=15)
+                rtt = time.perf_counter() - start_time
 
-            if response.status_code == 200:
-                public_ip = response.json().get("ip")
-                if public_ip:
-                    logger.info(f"Public IP: {public_ip} (RTT: {rtt:.2f}s)")
+                if response.status_code == 200:
+                    public_ip = response.json().get("ip")
+                    if public_ip:
+                        logger.info(f"Public IP: {public_ip} (RTT: {rtt:.2f}s)")
 
-    except httpx.TimeoutException:
-        logger.warning("Public IP check timed out.")
-    except Exception as e:
-        logger.warning(f"Could not retrieve public IP: {e}")
+        except httpx.TimeoutException:
+            logger.warning("Public IP check timed out.")
+        except Exception as e:
+            logger.warning(f"Could not retrieve public IP: {e}")
 
     execution_module = None
 
     # Check for mutually exclusive options
-    source_count = sum([bool(args.module), bool(args.exec_wrapper), bool(args.request)])
+    source_count = sum([bool(args.module), bool(args.cmd_wrapper), bool(args.request)])
 
     if source_count == 0:
-        logger.error("No execution source provided. Specify a module, --exec-wrapper, or --request.")
+        logger.error("No execution source provided. Specify a module, --cmd-wrapper, or --request.")
         return 1
 
     if source_count > 1:
         logger.error(
-            "Multiple execution sources provided. Use only one: module (positional), --exec-wrapper, or --request."
+            "Multiple execution sources provided. Use only one: module (positional), --cmd-wrapper, or --request."
         )
         return 1
 
-    if args.exec_wrapper:
-        logger.info(f"Using OS command wrapper: '{args.exec_wrapper}'.")
+    if args.cmd_wrapper:
+        logger.info(f"Using OS command wrapper: '{args.cmd_wrapper}'.")
         wrapper = ModuleWrapper(BUILTIN_DIR / "os_command.py")
         execution_module = wrapper.module
-        execution_module.BASE_CMD = args.exec_wrapper
+        execution_module.BASE_CMD = args.cmd_wrapper
         logger.info("Use OS system command as base.")
     elif args.request:
         try:
@@ -436,7 +477,38 @@ def main() -> int:
         logger.exception("Unexpected error during executor initialization")
         return 1
 
-    logger.info(f"It takes about {command_executor.avg_response_time:.2f}s for a command to slide down the toboggan")
+    if not quiet:
+        logger.info(f"It takes about {command_executor.avg_response_time:.2f}s for a command to slide down the toboggan")
+
+    # -- Non-interactive mode ------------------------------------------------
+    if headless:
+        cmd_runner = runner.CommandRunner(executor=command_executor, prefix=args.prefix)
+        all_ok = True
+
+        for cmd in args.exec_commands:
+            try:
+                result = cmd_runner.run_line(cmd)
+            except KeyboardInterrupt:
+                logger.warning("Interrupted.")
+                break
+
+            if not result.ok:
+                all_ok = False
+
+            if args.json:
+                sys.stdout.write(result.to_json() + "\n")
+            elif result.output:
+                sys.stdout.write(result.output)
+                if not result.output.endswith("\n"):
+                    sys.stdout.write("\n")
+
+            if not result.ok and not args.json:
+                logger.error(result.error or f"{result.input} failed")
+
+        if command_executor.has_working_directory:
+            command_executor.delete_working_directory()
+
+        return 0 if all_ok else 1
 
     # Validate and set stdin/stdout paths if provided
     if args.stdin:

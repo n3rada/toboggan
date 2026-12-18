@@ -217,7 +217,7 @@ src/toboggan/
     │   ├── imds/            #   common.py (shared IMDS logic) + linux.py (curl/wget)
     │   └── ...              #   netcheck, ip, users, history, privbins, ssh_find, …
     ├── handlers/            # Execution backends
-    │   ├── os_command.py    #   subprocess wrapper (--exec-wrapper)
+    │   ├── os_command.py    #   subprocess wrapper (--cmd-wrapper)
     │   └── burpsuite.py     #   Burp XML request replay (--request)
     ├── helpers/             # OS-specific logic
     │   ├── base.py          #   OSHelperBase ABC
