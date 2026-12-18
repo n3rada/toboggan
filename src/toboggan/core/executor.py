@@ -47,6 +47,11 @@ class Executor(metaclass=SingletonMeta):
         self._response_alpha = 0.4  # Weight of most recent observation (adjustable)
         self._default_timeout: float | None = None  # User-configurable floor for command timeout
 
+        self._command_max_size = 2048  # Default chunk size for remote commands (input)
+        self._command_max_size_configured = False
+        self._output_max_size = 2048  # Default chunk size for remote output (download)
+        self._output_max_size_configured = False
+
         if target_os is None:
             self.__os = self.__guess_os()
         else:
@@ -64,11 +69,6 @@ class Executor(metaclass=SingletonMeta):
             self._os_helper = LinuxHelper(self, custom_paths=custom_paths)
         else:
             self._os_helper = WindowsHelper(self)
-
-        self._command_max_size = 2048  # Default chunk size for remote commands (input)
-        self._command_max_size_configured = False
-        self._output_max_size = 2048  # Default chunk size for remote output (download)
-        self._output_max_size_configured = False
 
         self.__action_manager = action.ActionsManager(target_os=self.__os)
 
@@ -222,6 +222,11 @@ class Executor(metaclass=SingletonMeta):
     def command_max_size(self) -> int:
         """Maximum size of a chunk for remote command execution."""
         return self._command_max_size
+
+    @property
+    def command_max_size_configured(self) -> bool:
+        """Return whether command_max_size has been probed or manually set."""
+        return self._command_max_size_configured
 
     @command_max_size.setter
     def command_max_size(self, size: int) -> None:
@@ -413,6 +418,15 @@ class Executor(metaclass=SingletonMeta):
             command = base64.b64encode(command.encode()).decode()
             logger.trace(f"Base64-encoded command: {command}")
 
+        cmd_len = len(command)
+        if debug and self._command_max_size_configured and cmd_len > self._command_max_size:
+            logger.error(
+                f"Command is {cmd_len} chars but limit is {self._command_max_size} — skipping execution."
+            )
+            if raise_on_failure:
+                raise ValueError(f"Command is {cmd_len} chars, limit is {self._command_max_size}")
+            return ""
+
         for attempt in range(3):
             try:
                 start_time = time.time()
@@ -434,6 +448,10 @@ class Executor(metaclass=SingletonMeta):
 
                 break  # Exit retry loop on success
 
+            except KeyboardInterrupt:
+                logger.warning("Interrupted.")
+                return ""
+
             except Exception as exc:
                 if self._initial_execution_successful is False:
                     logger.error(f"Failed initial execution check: {exc}")
@@ -454,7 +472,11 @@ class Executor(metaclass=SingletonMeta):
                 sleep_time = (2**attempt) + (random.randint(0, 1000) / 1000)
                 if debug:
                     logger.warning(f"Retrying after {sleep_time:.2f} seconds..")
-                time.sleep(sleep_time)
+                try:
+                    time.sleep(sleep_time)
+                except KeyboardInterrupt:
+                    logger.warning("Interrupted.")
+                    return ""
 
         if not result:
             return ""
@@ -612,12 +634,13 @@ class Executor(metaclass=SingletonMeta):
         logger.info(f"Binary search range: {min_size} to {high} bytes")
 
         while low <= high:
-            # Align mid appropriately
             mid = (low + high) // 2
-            mid = align_size(mid)
+            if mid >= 1024:
+                aligned = (mid // 1024) * 1024
+                if aligned >= low and aligned > best:
+                    mid = aligned
 
-            # Avoid getting stuck
-            if mid == best or mid < low:
+            if mid <= best:
                 break
 
             logger.info(f"Trying size: {mid} bytes")
@@ -626,26 +649,21 @@ class Executor(metaclass=SingletonMeta):
             if success:
                 logger.info(f"Success at {mid} bytes (output verified)")
                 best = mid
-                low = mid + (1024 if mid >= 1024 else 64)
+                low = mid + (1024 if mid >= 1024 else 1)
             elif actual_size > 0 and actual_size < mid:
-                # We found truncation and can deduce the actual size
-                actual_size_aligned = align_size(actual_size)
                 logger.info(f"Truncation at {mid} bytes.")
-                if actual_size_aligned > best and actual_size_aligned >= min_size:
-                    # Verify this deduced size
-                    verify_success, _ = test_command_size(actual_size_aligned)
+                if actual_size > best and actual_size >= min_size:
+                    verify_success, _ = test_command_size(actual_size)
                     if verify_success:
-                        best = actual_size_aligned
+                        best = actual_size
                         logger.success(f"Verified deduced size: {best} bytes")
                         return best
                     else:
-                        logger.debug(f"Deduced size {actual_size_aligned} verification failed")
-
-                # Verification failed or skipped - search below the truncation point
-                high = actual_size_aligned - (1024 if actual_size_aligned >= 1024 else 64)
+                        logger.debug(f"Deduced size {actual_size} verification failed")
+                high = min(mid, actual_size) - 1
             else:
                 logger.info(f"Failed at {mid} bytes")
-                high = mid - (1024 if mid >= 1024 else 64)
+                high = mid - (1024 if mid > 1024 else 1)
 
             logger.debug(f"Search range: low={low}, high={high}, best={best}")
 
@@ -713,16 +731,23 @@ class Executor(metaclass=SingletonMeta):
 
         logger.info(f"Binary search range: {low} to {high} bytes")
         while low <= high:
-            mid = align_size((low + high) // 2)
-            if mid == best or mid < low:
+            mid = (low + high) // 2
+            if mid >= 1024:
+                aligned = (mid // 1024) * 1024
+                if aligned >= low and aligned > best:
+                    mid = aligned
+
+            if mid <= best:
                 break
             logger.info(f"Trying output size: {mid} bytes")
             success, actual = test_output_size(mid)
             if success:
                 best = mid
-                low = mid + (1024 if mid >= 1024 else 64)
+                low = mid + (1024 if mid >= 1024 else 1)
+            elif actual > 0 and actual < mid:
+                high = min(mid, actual) - 1
             else:
-                high = mid - (1024 if mid >= 1024 else 64)
+                high = mid - (1024 if mid > 1024 else 1)
 
         if best > 0:
             logger.success(f"Final maximum output size: {best} bytes")
