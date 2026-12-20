@@ -1,6 +1,65 @@
 import pytest
 
-from toboggan.core.filemap import RemoteFileMap
+from toboggan.core.filemap import LsEntry, RemoteFileMap
+
+
+class TestParseLsEntries:
+    """parse_ls_entries must handle output from any ls variant the user runs."""
+
+    def test_plain_ls_gives_no_detail(self):
+        output = "bin\ndev\netc\n"
+        entries = RemoteFileMap.parse_ls_entries(output)
+        assert entries["bin"] == LsEntry(is_dir=None, detail="")
+
+    def test_ls_la_long_format(self):
+        output = (
+            "total 64\n"
+            "drwxr-xr-x   21 root root  4096 Dec 20  2026 .\n"
+            "drwxr-xr-x   21 root root  4096 Dec 20  2026 ..\n"
+            "drwxr-xr-x    2 root root  4096 Nov  5  2025 bin\n"
+            "-rw-r--r--    1 root root   220 Jan  6  2022 .profile\n"
+        )
+        entries = RemoteFileMap.parse_ls_entries(output)
+        assert "." not in entries
+        assert ".." not in entries
+        assert entries["bin"].is_dir is True
+        assert "root root" in entries["bin"].detail
+        assert entries[".profile"].is_dir is False
+        assert entries[".profile"].detail != ""
+
+    def test_ls_lath_human_readable_sizes(self):
+        output = (
+            "total 12K\n"
+            "drwxr-xr-x  3 admin admin 4.0K Dec 20 14:30 .\n"
+            "drwxr-xr-x 10 root  root  4.0K Dec 19 09:00 ..\n"
+            "-rw-------  1 admin admin 1.2K Dec 20 14:30 .bash_history\n"
+            "drwx------  2 admin admin 4.0K Dec 18 11:15 .ssh\n"
+        )
+        entries = RemoteFileMap.parse_ls_entries(output)
+        assert ".bash_history" in entries
+        assert entries[".bash_history"].is_dir is False
+        assert "1.2K" in entries[".bash_history"].detail
+        assert entries[".ssh"].is_dir is True
+
+    def test_ls_l_symlinks_stay_unknown(self):
+        output = "lrwxrwxrwx 1 root root 7 Jan 1 00:00 lib -> usr/lib\n"
+        entries = RemoteFileMap.parse_ls_entries(output)
+        assert entries["lib"].is_dir is None
+
+    def test_detail_format_is_compact(self):
+        output = "drwxr-xr-x    2 root     root         874 Dec 29  2025 sbin\n"
+        entries = RemoteFileMap.parse_ls_entries(output)
+        assert entries["sbin"].detail == "drwxr-xr-x root root 874 Dec 29  2025"
+
+    def test_busybox_ls_l(self):
+        output = (
+            "drwxr-xr-x    7 root     root        3.1K Dec 16 19:57 dev\n"
+            "-rwxr-xr-x    1 root     root         136 Dec 16 19:57 init\n"
+        )
+        entries = RemoteFileMap.parse_ls_entries(output)
+        assert entries["dev"].is_dir is True
+        assert entries["init"].is_dir is False
+        assert "3.1K" in entries["dev"].detail
 
 
 class TestParseLsOutput:

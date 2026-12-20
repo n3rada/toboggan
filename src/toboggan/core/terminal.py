@@ -1068,13 +1068,13 @@ class Terminal:
     def __list_remote(self, directory: str) -> None:
         """List *directory* on the target and merge it into the filemap.
 
-        Ordering follows ``ls -lathr`` (oldest first, newest last), and the
-        cached listing is replaced so the browser reflects that order.
+        Ordering follows ``ls -lath`` (newest first), and the cached listing
+        is replaced so the browser reflects that order.
         """
         if self.__target.os == "windows":
             return
         ls = self.__executor.os_helper.get_command_location("ls") or "ls"
-        command = f"{ls} -lathr {shlex.quote(directory)}"
+        command = f"{ls} -lath {shlex.quote(directory)}"
         try:
             output = self.__executor.remote_execute(command=command, debug=False)
         except Exception as exc:
