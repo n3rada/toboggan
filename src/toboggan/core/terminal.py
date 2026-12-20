@@ -1072,24 +1072,28 @@ class Terminal:
             print(result)
 
     def __list_remote(self, directory: str) -> None:
-        """List *directory* on the target and merge it into the filemap.
-
-        Ordering follows ``ls -lath`` (newest first), and the cached listing
-        is replaced so the browser reflects that order.
-        """
+        """List *directory* on the target and merge it into the filemap."""
         if self.__target.os == "windows":
             return
         ls = self.__executor.os_helper.get_command_location("ls") or "ls"
-        command = f"{ls} -lath {shlex.quote(directory)}"
-        try:
-            output = self.__executor.remote_execute(command=command, debug=False)
-        except Exception as exc:
-            logger.debug(f"Remote ls of {directory} failed: {exc}")
-            return
-        entries = RemoteFileMap.parse_ls_entries(output or "")
-        if entries:
-            self.__filemap.update(directory, entries, replace=True)
-            self.__filemap.mark_directory(directory)
+        quoted = shlex.quote(directory)
+        # Try the richest flags first; fall back to plain ls -la which every
+        # BusyBox and GNU coreutils supports.
+        for flags in ("-lath", "-la"):
+            command = f"{ls} {flags} {quoted}"
+            try:
+                output = self.__executor.remote_execute(command=command, debug=False)
+            except Exception as exc:
+                logger.debug(f"Remote ls of {directory} failed: {exc}")
+                return
+            logger.debug(f"ls {flags} {directory}: {output!r}")
+            entries = RemoteFileMap.parse_ls_entries(output or "")
+            if entries or flags == "-la":
+                break
+            logger.debug(f"ls {flags} yielded no entries, retrying with -la")
+        logger.debug(f"Parsed {len(entries)} entries for {directory}")
+        self.__filemap.update(directory, entries, replace=True)
+        self.__filemap.mark_directory(directory)
 
     def __browse_filemap(self, root: str) -> None:
         """Open the navigator TUI to browse the cached filesystem map."""
@@ -1144,9 +1148,8 @@ class Terminal:
             listed_dir = target
 
         entries = RemoteFileMap.parse_ls_entries(output)
-        if entries:
-            self.__filemap.update(listed_dir, entries)
-            self.__filemap.mark_directory(listed_dir)
+        self.__filemap.update(listed_dir, entries)
+        self.__filemap.mark_directory(listed_dir)
 
     def __rprompt(self) -> str | ANSI:
         """Dynamic right-prompt showing remaining command budget."""
