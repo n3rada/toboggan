@@ -1,7 +1,8 @@
-import shutil
-
 # Local application/library specific imports
 from toboggan.core.action import BaseAction
+from toboggan.core.utils.table import format_table
+
+HEADERS = ("User", "Primary Group", "Groups", "Shell")
 
 
 class GetUsersAction(BaseAction):
@@ -11,8 +12,6 @@ class GetUsersAction(BaseAction):
 
     def run(self) -> str:
         """Parse /etc/passwd and /etc/group and display users in a table."""
-        terminal_width = shutil.get_terminal_size((80, 20)).columns
-
         passwd_data = self._executor.remote_execute("cat /etc/passwd")
         group_data = self._executor.remote_execute("cat /etc/group")
 
@@ -62,62 +61,17 @@ class GetUsersAction(BaseAction):
             else:
                 system_users.append(user_info)
 
-        def format_table(title, data):
-            if not data:
-                return f"No {title.lower()} found.\n"
+        system_users.sort(key=lambda entry: entry[0])
+        non_system_users.sort(key=lambda entry: entry[0])
 
-            data.sort(key=lambda x: x[0])
-            max_user_len = max(len(u[0]) for u in data) + 2
-            max_group_len = max(len(u[1]) for u in data) + 2
-            max_shell_len = max(len(u[3]) for u in data) + 2
+        sections = [
+            format_table(HEADERS, system_users, title="System users", empty_message="No system users found."),
+            format_table(
+                HEADERS,
+                non_system_users,
+                title="Non-system users",
+                empty_message="No non-system users found.",
+            ),
+        ]
 
-            # Find actual max content length for other_groups
-            actual_other_len = max(len(u[2]) for u in data)
-            max_other_len = min(
-                terminal_width - (max_user_len + max_group_len + max_shell_len + 10),
-                actual_other_len + 2,
-            )
-
-            total_width = max_user_len + max_group_len + max_other_len + max_shell_len + 10
-
-            section = f"\n{title}:\n"
-            section += "-" * min(terminal_width, total_width) + "\n"
-            section += (
-                f"{'User':<{max_user_len}}| "
-                f"{'Primary Group':<{max_group_len}}| "
-                f"Groups{' ' * (max_other_len - 6)}| "
-                f"Shell\n"
-            )
-            section += "-" * min(terminal_width, total_width) + "\n"
-
-            for user, primary_group, other_groups, shell in data:
-                if len(other_groups) > max_other_len:
-                    wrapped = [other_groups[i : i + max_other_len] for i in range(0, len(other_groups), max_other_len)]
-                    section += (
-                        f"{user:<{max_user_len}}| "
-                        f"{primary_group:<{max_group_len}}| "
-                        f"{wrapped[0]:<{max_other_len}}| "
-                        f"{shell:<{max_shell_len}}\n"
-                    )
-                    for line in wrapped[1:]:
-                        section += (
-                            f"{' ' * max_user_len}| "
-                            f"{' ' * max_group_len}| "
-                            f"{line:<{max_other_len}}| "
-                            f"{' ' * max_shell_len}\n"
-                        )
-                else:
-                    section += (
-                        f"{user:<{max_user_len}}| "
-                        f"{primary_group:<{max_group_len}}| "
-                        f"{other_groups:<{max_other_len}}| "
-                        f"{shell:<{max_shell_len}}\n"
-                    )
-
-            section += "-" * min(terminal_width, total_width) + "\n"
-            return section
-
-        output = format_table("System users", system_users)
-        output += format_table("Non-system users", non_system_users)
-
-        return output
+        return "\n" + "\n\n".join(sections) + "\n"
