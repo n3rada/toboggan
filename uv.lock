@@ -410,14 +410,14 @@ wheels = [
 
 [[package]]
 name = "modwrap"
-version = "2.0.0"
+version = "2.0.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e7/06/24a57bce9648428fad1dae1812a3d1ec9f9ba7e6d55f15dffc798888f7b0/modwrap-2.0.0.tar.gz", hash = "sha256:67ac286431c63bb1251ce3181a8830cccf3aaa5941b64de0b8f3b255ce5fafd9", size = 31208, upload-time = "2026-12-17T04:44:29.158Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/48/2fad11aa524b9676519d3e134d6f1d6e0b461ffbf7fbfe4728cf685deba0/modwrap-2.0.1.tar.gz", hash = "sha256:9f382c13d955b9049563df2ab367502f8fdc3048e79ccb535ff2cdeecb6272d7", size = 32032, upload-time = "2026-12-20T17:52:34.309Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/35/36/81d2f35513a9800df7bf77b2ae16dd6cde8c9dd2d2487f3f5165b676346b/modwrap-2.0.0-py3-none-any.whl", hash = "sha256:10489a6fc4bf2ee06884a2e8b68a732669b3b58da2dc3daed564e99adade7ff9", size = 31067, upload-time = "2026-12-17T04:44:28.312Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/db/6e85e7efe4edd103f890e24c846c673e8f7a5443d5b338b34cc5c758f5c9/modwrap-2.0.1-py3-none-any.whl", hash = "sha256:90d932bbba8045a2039458ba5b45ea00e4e0c9db7991749ba07f2d7c6022c6c8", size = 31749, upload-time = "2026-12-20T17:52:33.405Z" },
 ]
 
 [[package]]
