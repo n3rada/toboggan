@@ -1073,20 +1073,14 @@ class Terminal:
         ls = self.__executor.os_helper.get_command_location("ls") or "ls"
         # Trailing slash forces ls to follow symlinks into the directory.
         quoted = shlex.quote(directory.rstrip("/") + "/")
-        # Try the richest flags first; fall back to plain ls -la which every
-        # BusyBox and GNU coreutils supports.
-        for flags in ("-lath", "-la"):
-            command = f"{ls} {flags} {quoted}"
-            try:
-                output = self.__executor.remote_execute(command=command, debug=False)
-            except Exception as exc:
-                logger.debug(f"Remote ls of {directory} failed: {exc}")
-                return
-            logger.debug(f"ls {flags} {directory}: {output!r}")
-            entries = RemoteFileMap.parse_ls_entries(output or "")
-            if entries or flags == "-la":
-                break
-            logger.debug(f"ls {flags} yielded no entries, retrying with -la")
+        command = f"{ls} -la {quoted}"
+        try:
+            output = self.__executor.remote_execute(command=command, debug=False)
+        except Exception as exc:
+            logger.debug(f"Remote ls of {directory} failed: {exc}")
+            return
+        logger.debug(f"ls -la {directory}: {output!r}")
+        entries = RemoteFileMap.parse_ls_entries(output or "")
         logger.debug(f"Parsed {len(entries)} entries for {directory}")
         self.__filemap.update(directory, entries, replace=True)
         self.__filemap.mark_directory(directory)
