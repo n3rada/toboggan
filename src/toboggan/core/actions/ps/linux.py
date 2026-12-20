@@ -3,8 +3,17 @@
 from loguru import logger
 
 from toboggan.core.action import BaseAction
+from toboggan.core.utils.table import format_table
 
 _RECORD_SEP = "@@TBG@@"
+_FLAG_REJECTIONS = (
+    "unrecognized option",
+    "invalid option",
+    "unknown option",
+    "bad option",
+    "usage:",
+    "busybox",
+)
 
 
 class PsAction(BaseAction):
@@ -13,15 +22,31 @@ class PsAction(BaseAction):
     DESCRIPTION = "List running processes as a tree (falls back to /proc if ps is unavailable)."
 
     def run(self) -> str:
+        """List processes with ps, falling back to /proc when ps is unusable."""
         ps = self._os_helper.get_command_location("ps")
-        if ps:
-            for flags in ("auxww --forest", "-ef --forest", "auxww"):
-                result = self._executor.remote_execute(f"{ps} {flags}", retry=False)
-                if result and "PID" in result:
-                    return result.strip()
+        if not ps:
+            logger.info("ps not found; reading from /proc.")
+            return self._proc_fallback()
 
-        logger.info("ps unavailable; reading from /proc.")
+        for flags in ("auxww --forest", "-ef --forest", "auxww"):
+            result = self._executor.remote_execute(f"{ps} {flags}", retry=False)
+            if result and "PID" in result:
+                return result.strip()
+            if result and self._rejects_flags(result):
+                logger.info("ps rejected its flags; retrying without them.")
+                break
+
+        result = self._executor.remote_execute(ps, retry=False)
+        if result and "PID" in result:
+            return result.strip()
+
+        logger.info("ps unusable; reading from /proc.")
         return self._proc_fallback()
+
+    @staticmethod
+    def _rejects_flags(output: str) -> bool:
+        lowered = output.lower()
+        return any(marker in lowered for marker in _FLAG_REJECTIONS)
 
     def _proc_fallback(self) -> str:
         cat = self._os_helper.get_command_location("cat")
@@ -86,22 +111,21 @@ class PsAction(BaseAction):
             key=int,
         )
 
-        output = [f"{'PID':<8} {'UID':<8} COMMAND"]
-        output.append("-" * 70)
+        rows: list[tuple[str, str, str]] = []
 
         def render(pid: str, prefix: str, is_last: bool, is_root: bool) -> None:
             info = records[pid]
             display = info["cmdline"] if info["cmdline"] else f"[{info['comm']}]"
-            tree = "" if is_root else (prefix + ("└─ " if is_last else "├─ "))
-            output.append(f"{pid:<8} {info['uid']:<8} {tree}{display}")
+            tree = "" if is_root else (prefix + ("`- " if is_last else "|- "))
+            rows.append((pid, info["uid"], f"{tree}{display}"))
 
             kids = sorted(children.get(pid, []), key=int)
             for i, child in enumerate(kids):
-                child_prefix = "" if is_root else (prefix + ("   " if is_last else "│  "))
+                child_prefix = "" if is_root else (prefix + ("   " if is_last else "|  "))
                 render(child, child_prefix, i == len(kids) - 1, False)
 
         for root in roots:
             render(root, "", True, True)
 
         logger.success(f"Found {len(records)} process(es).")
-        return "\n".join(output)
+        return format_table(("PID", "UID", "COMMAND"), rows, title="Processes")
