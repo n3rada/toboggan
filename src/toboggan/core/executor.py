@@ -444,7 +444,7 @@ class Executor(metaclass=SingletonMeta):
 
                 if self._initial_execution_successful is False:
                     self._initial_execution_successful = True
-                    logger.success("Remote target is reachable.")
+                    logger.success(f"Remote target is reachable in {elapsed:.2f}s.")
 
                 break  # Exit retry loop on success
 
