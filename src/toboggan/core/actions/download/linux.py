@@ -25,7 +25,13 @@ def _extract_tar(data: bytes, dest: Path) -> None:
         tmp_path = Path(tmp.name)
     try:
         with tarfile.open(tmp_path, "r:gz") as tar:
-            tar.extractall(path=dest.parent)
+            members = [m for m in tar.getmembers() if m.isfile()]
+            if len(members) == 1:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(members[0]) as src:
+                    dest.write_bytes(src.read())
+            else:
+                tar.extractall(path=dest.parent)
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -35,7 +41,7 @@ def _extract_gzip(data: bytes, dest: Path) -> None:
 
 
 _COMPRESSION_METHODS = [
-    ("tar", "{cmd} czf - {file} | ", _extract_tar),
+    ("tar", "{cmd} -chzf - {file} | ", _extract_tar),
     ("gzip", "{cmd} -c {file} | ", _extract_gzip),
 ]
 
