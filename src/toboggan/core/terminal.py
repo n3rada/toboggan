@@ -1116,7 +1116,6 @@ class Terminal:
             print(self.__filemap.render_tree(root_path))
             return
 
-        logger.info("Opening filesystem browser (q or Esc to quit).")
         hostname = self.__target.hostname or "target"
         logger.disable("toboggan")
         try:
