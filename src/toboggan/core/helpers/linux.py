@@ -52,15 +52,20 @@ class LinuxHelper(base.OSHelperBase):
         return self._executor.remote_execute(command=f"{id_path} -un").strip()
 
     def get_hostname(self) -> str:
-        """Return the hostname, falling back to cat /proc when the binary is absent."""
+        """Return the hostname via uname -n (POSIX), hostname binary, or /proc."""
+        uname_path = self.get_command_location("uname")
+        if uname_path:
+            result = self._executor.remote_execute(command=f"{uname_path} -n").strip()
+            if result:
+                return result
         hostname_path = self.get_command_location("hostname")
         if hostname_path:
             return self._executor.remote_execute(command=hostname_path).strip()
         cat_path = self.get_command_location("cat")
         if cat_path:
-            logger.info("hostname binary not found, reading /proc/sys/kernel/hostname")
+            logger.info("Hostname binaries not found, reading /proc/sys/kernel/hostname")
             return self._executor.remote_execute(command=f"{cat_path} /proc/sys/kernel/hostname").strip()
-        logger.warning("Neither hostname nor cat available, hostname unknown")
+        logger.warning("Cannot determine hostname")
         return ""
 
     def fifo_execute(self, command: str) -> None:

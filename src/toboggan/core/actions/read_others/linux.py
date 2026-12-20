@@ -21,7 +21,7 @@ class ReadableOtherHomes(BaseAction):
 
     def run(self):
         """List readable files in other users' home directories."""
-        command = 'find /home -path "$HOME" -prune -o -readable -type f -print 2>/dev/null'
+        command = 'find /home -path "$HOME" -prune -o -perm -o=r -type f -print 2>/dev/null'
 
         result = self._executor.remote_execute(command=command).strip()
 

@@ -147,9 +147,9 @@ class DownloadAction(BaseAction):
             if resume_offset == 0:
                 # Encode remote file.
                 if compress_pipe:
-                    encode_cmd = f"{compress_pipe}{commands['base64']} -w0 > {encoded_remote}"
+                    encode_cmd = f"{compress_pipe}{commands['base64']} | tr -d '\\n' > {encoded_remote}"
                 else:
-                    encode_cmd = f"{commands['base64']} -w0 {shlex.quote(remote_path)} > {encoded_remote}"
+                    encode_cmd = f"{commands['base64']} {shlex.quote(remote_path)} | tr -d '\\n' > {encoded_remote}"
                 self._executor.remote_execute(command=encode_cmd, timeout=60, retry=False, raise_on_failure=True)
 
             wc_output = self._executor.remote_execute(

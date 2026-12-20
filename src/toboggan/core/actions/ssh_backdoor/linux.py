@@ -35,7 +35,7 @@ class SshBackdoorAction(BaseAction):
 
         logger.info(f"sshd binary found at: {sshd_path.strip()}")
         # Check if sshd is running
-        check_sshd = self._executor.remote_execute("ps aux | grep '[s]shd'")
+        check_sshd = self._executor.remote_execute("ps -e | grep '[s]shd'")
         if not check_sshd or "sshd" not in check_sshd:
             logger.warning("sshd is not running on the target. You may need to start it manually.")
             return "sshd is not running on the target."

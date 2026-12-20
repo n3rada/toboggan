@@ -30,7 +30,7 @@ class PathAction(BaseAction):
     def run(self):
         """Print the remote PATH entries in lookup order."""
         try:
-            raw_path = self._executor.remote_execute(command="/bin/echo $PATH").strip()
+            raw_path = self._executor.remote_execute(command="echo $PATH").strip()
 
             if not raw_path:
                 logger.warning("No PATH variable found or command failed.")

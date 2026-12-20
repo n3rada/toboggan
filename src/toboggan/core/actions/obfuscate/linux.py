@@ -87,7 +87,7 @@ class ObfuscateAction(BaseAction):
         # Base64 encode the entire pipeline
         encoded_pipeline = base64.b64encode(decrypt_pipeline.encode()).decode()
 
-        hidden_command = f"echo {encoded_pipeline}|base64 -d|$0|$0|base64 -w0|rev"
+        hidden_command = f"echo {encoded_pipeline}|base64 -d|$0|$0|base64|tr -d '\\n'|rev"
 
         logger.trace(f"Final obfuscated command: {hidden_command}")
 
