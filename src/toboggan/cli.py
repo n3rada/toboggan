@@ -400,8 +400,7 @@ def main() -> int:
 
     # Forward any post-"--" tokens to the user module's optional setup(argv) hook.
     # This is additive: a module that needs no arguments omits setup() and is
-    # unaffected. Only the argument count is logged, never the values, which may
-    # carry credentials.
+    # unaffected. Values are logged at DEBUG only (may carry credentials).
     if module_argv:
         if not args.module:
             logger.error("Arguments after '--' are only valid with a user module source.")
@@ -409,7 +408,8 @@ def main() -> int:
         if not callable(getattr(execution_module, "setup", None)):
             logger.error("Arguments were passed after '--' but the module does not accept initialization arguments.")
             return 1
-        logger.info("Forwarding arguments to module initialization.")
+        logger.info(f"Forwarding {len(module_argv)} argument(s) to module initialization.")
+        logger.debug(f"Module argv: {module_argv}")
         try:
             execution_module.setup(module_argv)
         except SystemExit as exc:
