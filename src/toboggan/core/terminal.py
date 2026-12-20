@@ -1076,7 +1076,8 @@ class Terminal:
         if self.__target.os == "windows":
             return
         ls = self.__executor.os_helper.get_command_location("ls") or "ls"
-        quoted = shlex.quote(directory)
+        # Trailing slash forces ls to follow symlinks into the directory.
+        quoted = shlex.quote(directory.rstrip("/") + "/")
         # Try the richest flags first; fall back to plain ls -la which every
         # BusyBox and GNU coreutils supports.
         for flags in ("-lath", "-la"):
