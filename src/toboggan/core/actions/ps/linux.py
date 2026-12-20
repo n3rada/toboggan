@@ -48,55 +48,78 @@ class PsAction(BaseAction):
         lowered = output.lower()
         return any(marker in lowered for marker in _FLAG_REJECTIONS)
 
-    def _proc_fallback(self) -> str:
-        cat = self._os_helper.get_command_location("cat")
-        ls = self._os_helper.get_command_location("ls")
-        if not cat or not ls:
-            return "Error: cat and ls required for /proc fallback."
+    @staticmethod
+    def _split_proc_line(line: str) -> tuple[str, str, str] | None:
+        """Split a filename-prefixed grep line into its PID, source file and payload."""
+        path, separator, payload = line.partition(":")
+        if not separator:
+            return None
+        parts = path.split("/")
+        if len(parts) != 4 or parts[1] != "proc" or not parts[2].isdigit():
+            return None
+        return parts[2], parts[3], payload
 
-        raw = self._executor.remote_execute(f"{ls} -d /proc/[0-9]*", retry=False)
-        if not raw or not raw.strip():
-            return "Error: cannot list /proc."
+    @classmethod
+    def _parse_proc_dump(cls, raw: str) -> dict[str, dict[str, str]]:
+        """Fold the stat, status and cmdline dumps into one record per PID."""
+        records: dict[str, dict[str, str]] = {}
+        arguments: dict[str, list[str]] = {}
 
-        pids = sorted(
-            {entry.rsplit("/", 1)[-1] for entry in raw.strip().split()
-             if entry.rsplit("/", 1)[-1].isdigit()},
-            key=int,
-        )
-        if not pids:
-            return "No processes found."
-
-        # One line per pid: PID@@TBG@@PPID@@TBG@@UID@@TBG@@COMM@@TBG@@CMDLINE
-        # All fields are read and joined with printf to avoid newline issues.
-        sep = _RECORD_SEP
-        record_cmds = []
-        for pid in pids:
-            record_cmds.append(
-                f"pp=$(cat /proc/{pid}/status 2>/dev/null|grep -m1 PPid|cut -f2|tr -cd 0-9);"
-                f"u=$(cat /proc/{pid}/status 2>/dev/null|grep -m1 Uid|cut -f2|tr -cd 0-9);"
-                f"n=$(cat /proc/{pid}/comm 2>/dev/null|tr -d '\\n');"
-                f"c=$(cat /proc/{pid}/cmdline 2>/dev/null|tr '\\0' ' '|tr -d '\\n');"
-                f"echo \"{pid}{sep}${{pp:-0}}{sep}${{u:-?}}{sep}${{n:-?}}{sep}$c\""
-            )
-
-        batch_size = 10
-        records = {}
-        for i in range(0, len(record_cmds), batch_size):
-            batch = "; ".join(record_cmds[i : i + batch_size])
-            result = self._executor.remote_execute(batch, retry=False, debug=False)
-            if not result:
+        for line in raw.splitlines():
+            split = cls._split_proc_line(line)
+            if not split:
                 continue
-            for line in result.strip().splitlines():
-                parts = line.split(sep, 4)
-                if len(parts) < 4 or not parts[0].isdigit():
-                    continue
-                records[parts[0]] = {
-                    "ppid": parts[1] if parts[1].isdigit() else "0",
-                    "uid": parts[2],
-                    "comm": parts[3],
-                    "cmdline": parts[4].strip() if len(parts) > 4 else "",
-                }
+            pid, source, payload = split
+            record = records.setdefault(pid, {"ppid": "0", "uid": "?", "comm": "?", "cmdline": ""})
 
+            if source == "status":
+                fields = payload.split()
+                if len(fields) > 1 and fields[1].isdigit():
+                    record["uid"] = fields[1]
+            elif source == "stat":
+                cls._apply_stat(record, payload)
+            elif source == "cmdline" and payload.strip():
+                arguments.setdefault(pid, []).append(payload.strip())
+
+        for pid, argv in arguments.items():
+            records[pid]["cmdline"] = " ".join(argv)
+
+        return records
+
+    @staticmethod
+    def _apply_stat(record: dict[str, str], payload: str) -> None:
+        """Pull comm and ppid out of a /proc/<pid>/stat line."""
+        # Format is "<pid> (comm) <state> <ppid> ..." and comm may itself hold
+        # spaces or parentheses, so anchor on the final ')'.
+        open_paren = payload.find("(")
+        close_paren = payload.rfind(")")
+        if open_paren == -1 or close_paren < open_paren:
+            return
+
+        record["comm"] = payload[open_paren + 1 : close_paren]
+        fields = payload[close_paren + 1 :].split()
+        if len(fields) > 1 and fields[1].isdigit():
+            record["ppid"] = fields[1]
+
+    def _proc_fallback(self) -> str:
+        grep = self._os_helper.get_command_location("grep")
+        if not grep:
+            return "Error: grep required for /proc fallback."
+
+        # POSIX grep prefixes each line with its filename when given several
+        # file operands, so one pass reads every PID instead of a round trip
+        # per process. cmdline is NUL-separated, which grep treats as line
+        # breaks, so its arguments arrive as separate lines and are rejoined.
+        script = (
+            f"{grep} '' /proc/[0-9]*/stat 2>/dev/null; "
+            f"{grep} '^Uid:' /proc/[0-9]*/status 2>/dev/null; "
+            f"{grep} '' /proc/[0-9]*/cmdline 2>/dev/null"
+        )
+        raw = self._executor.remote_execute(script, retry=False, debug=False)
+        if not raw or not raw.strip():
+            return "Error: cannot read /proc."
+
+        records = self._parse_proc_dump(raw)
         if not records:
             return "No process information retrieved."
 

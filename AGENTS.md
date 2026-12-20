@@ -16,6 +16,7 @@ When preparing a commit, first bring the current branch up to date with its conf
 - Put platform-dependent operations in OS-specific helpers or `linux.py`/`windows.py` action modules.
 - Do not add a `windows.py` variant for an action whose workflow is inherently Linux/Unix-centric (e.g. `imds`, `kube_check`). Ship the `linux.py` module only; the action is then offered on Linux targets, and a Windows variant is added later only when there is a real need for it. The reverse holds for Windows-only workflows.
 - Preserve Linux command-discovery fallback order and caching unless intentionally redesigning it.
+- Target-side commands must stay POSIX wherever possible, so they run on BusyBox and embedded targets as well as GNU systems. Prefer behavior POSIX already specifies (for example, `grep` prefixing filenames when given several file operands) over convenience flags; GNU-only flags such as `grep -H`, `grep -a`, `ps --forest` or `ls --color` are rejected outright by many targets. When a non-POSIX construct is genuinely needed, probe for it and fall back rather than assuming it works.
 - User actions override built-in actions with the same name.
 - Custom execution modules and actions are trusted local Python code, not sandboxed extensions.
 - Document any new local or remote artifacts and their cleanup behavior.
