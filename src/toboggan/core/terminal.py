@@ -83,15 +83,10 @@ class TerminalCompleter(Completer):
         self._filemap = filemap
         self._cwd_fn = cwd_fn
 
-        # Built-in commands with descriptions (including aliases)
         self._builtins = {
             "exit": "Exit the terminal",
-            "e": "Exit the terminal (alias)",
-            "ex": "Exit the terminal (alias)",
             "help": "Show help message",
-            "h": "Show help message (alias)",
             "size": "Probe or manually set the max command size",
-            "cmdsize": "Probe or manually set the max command size (alias)",
             "debug": "Toggle debug mode on/off",
             "trace": "Toggle trace mode on/off",
             "paths": "Show custom paths and command location cache",
