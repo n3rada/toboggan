@@ -301,12 +301,12 @@ class ImdsClient:
         """Negotiate the IMDS version and acquire a session token if needed."""
         if self._requested == "v1":
             self.version = "v1"
-            logger.info("Using IMDSv1 (no session token).")
+            logger.success("Connected to IMDS using v1 (no session token).")
             return True
         response = self._fetch_token()
         if response.ok:
             self.version = "v2"
-            logger.info(f"Using IMDSv2 session token (TTL {TOKEN_TTL_SECONDS}s).")
+            logger.success(f"Connected to IMDS using v2 (token TTL {TOKEN_TTL_SECONDS}s).")
             return True
         reason = describe_failure(response, TOKEN_PATH)
         if self._requested == "v2":
@@ -320,7 +320,8 @@ class ImdsClient:
             logger.error(f"IMDS endpoint not reachable: {reason}")
             return False
         self.version = "v1"
-        logger.warning(f"IMDSv2 unavailable ({reason}); falling back to IMDSv1.")
+        logger.warning(f"IMDSv2 unavailable ({reason}); falling back to v1.")
+        logger.success("Connected to IMDS using v1.")
         return True
 
     def _fetch_token(self) -> ImdsResponse:

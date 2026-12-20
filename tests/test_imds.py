@@ -233,7 +233,7 @@ def test_default_falls_back_to_v1_with_warning(capsys, non_interactive, logs):
     action, fake = linux_action(FakeImds(token_status=403))
     action.run("ami-id")
 
-    assert "falling back to IMDSv1" in logs["warning"][0]
+    assert "falling back to v1" in logs["warning"][0]
     assert fake.calls[-1] == ("GET", "meta-data/ami-id", {})
     assert capsys.readouterr().out == "ami-123\n"
 
@@ -410,7 +410,7 @@ def test_creds_prints_pure_json(capsys, logs):
     action.run(creds=True)
 
     assert json.loads(capsys.readouterr().out) == CREDENTIALS
-    assert "web-role" in logs["success"][0] and "2026-11-17T12:00:00Z" in logs["success"][0]
+    assert any("web-role" in msg and "2026-11-17T12:00:00Z" in msg for msg in logs["success"])
     assert "arn:aws:iam::1:instance-profile/web" in logs["info"][-1]
 
 
