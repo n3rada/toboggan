@@ -365,7 +365,7 @@ def main() -> int:
             return 1
         except Exception as e:
             logger.error(f"Failed to load Burp Suite request: {e}")
-            logger.debug("Full error:", exc_info=True)
+            logger.debug("Full traceback:", exc_info=True)
             return 1
     elif args.module:
         logger.info(f"Use provided module: '{args.module}'")
@@ -374,16 +374,13 @@ def main() -> int:
             wrapper = ModuleWrapper(args.module, load=False)
         except Exception as e:
             logger.error(f"Failed to read module '{args.module}': {e}")
-            logger.debug("Full error:", exc_info=True)
+            logger.debug("Full traceback:", exc_info=True)
             return 1
 
         # Check dependencies statically, before executing any of the module's code.
         deps = wrapper.get_dependencies()
         if deps["missing"]:
-            # Warning only: find_spec cannot resolve imports that rely on
-            # runtime sys.path manipulation (e.g. local sibling modules).
-            # A truly missing import will fail at wrapper.load() below.
-            logger.warning(f"Possibly missing imports: {', '.join(deps['missing'])}")
+            logger.debug(f"Unresolved imports (may be local siblings): {', '.join(deps['missing'])}")
         if deps["unsatisfied"]:
             logger.error(f"Module declares unsatisfied requirements: {', '.join(deps['unsatisfied'])}")
             logger.warning(f"Install them, e.g. 'uv pip install {' '.join(deps['unsatisfied'])}'")
@@ -394,7 +391,7 @@ def main() -> int:
             execution_module = wrapper.load()
         except Exception as e:
             logger.error(f"Failed to load module '{args.module}': {e}")
-            logger.debug("Full error:", exc_info=True)
+            logger.debug("Full traceback:", exc_info=True)
             return 1
 
         if not wrapper.has_args("execute", ["command", "timeout"]):
@@ -410,17 +407,16 @@ def main() -> int:
             logger.error("Arguments after '--' are only valid with a user module source.")
             return 1
         if not callable(getattr(execution_module, "setup", None)):
-            logger.error("Arguments were passed after '--' but the module has no 'setup(argv)' hook.")
+            logger.error("Arguments were passed after '--' but the module does not accept initialization arguments.")
             return 1
-        logger.info("Forwarding arguments to module setup().")
+        logger.info("Forwarding arguments to module initialization.")
         try:
             execution_module.setup(module_argv)
         except SystemExit as exc:
-            # The module's own argparse may exit on bad flags or --help.
             return exc.code if isinstance(exc.code, int) else 1
         except Exception as exc:
-            logger.error(f"Module setup() failed: {exc}")
-            logger.debug("Full error:", exc_info=True)
+            logger.error(f"Module initialization failed: {exc}")
+            logger.debug("Full traceback:", exc_info=True)
             return 1
 
     if args.base64:
