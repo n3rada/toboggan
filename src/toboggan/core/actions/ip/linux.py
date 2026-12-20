@@ -7,6 +7,10 @@ from loguru import logger
 
 # Local application/library specific imports
 from toboggan.core.action import BaseAction
+from toboggan.core.utils.table import format_table
+
+INTERFACE_HEADERS = ("Interface", "State", "MTU", "MAC", "IPv4", "IPv6")
+ROUTE_HEADERS = ("Destination", "Gateway", "Genmask", "Flags", "Metric", "Iface")
 
 
 class IpInfoAction(BaseAction):
@@ -20,104 +24,109 @@ class IpInfoAction(BaseAction):
         """Retrieve network interface information from Linux system files."""
         logger.info("Gathering network interface information from system files")
 
-        output_lines = []
         ls_command = self._os_helper.get_command_location("ls")
         cat_command = self._os_helper.get_command_location("cat")
 
-        # List interfaces
         ls_result = self._executor.remote_execute(f"{ls_command} -1 /sys/class/net", retry=False)
         if not ls_result:
             logger.error("Could not list network interfaces")
             return "Error: Unable to read /sys/class/net"
 
         interfaces = [iface.strip() for iface in ls_result.strip().split("\n") if iface.strip()]
-        logger.success(f"Found {len(interfaces)} interface(s): {', '.join(interfaces)}")
-
-        # Parse IPv4 addresses from /proc/net/fib_trie
-        ipv4_map = self._parse_fib_trie(cat_command)
-
-        for iface_name in interfaces:
-            idx_result = self._executor.remote_execute(
-                f"{cat_command} /sys/class/net/{iface_name}/ifindex 2>/dev/null || echo '0'", retry=False,
-            )
-            idx = idx_result.strip() if idx_result else "0"
-
-            state_result = self._executor.remote_execute(
-                f"{cat_command} /sys/class/net/{iface_name}/operstate 2>/dev/null || echo 'unknown'", retry=False,
-            )
-            state = state_result.strip().lower() if state_result else "unknown"
-
-            flags = "<UP," if state == "up" else "<DOWN,"
-            flags += "BROADCAST,MULTICAST>"
-
-            mtu_result = self._executor.remote_execute(
-                f"{cat_command} /sys/class/net/{iface_name}/mtu 2>/dev/null || echo '1500'", retry=False,
-            )
-            mtu = mtu_result.strip() if mtu_result else "1500"
-
-            output_lines.append(f"{idx}: {iface_name}: {flags} mtu {mtu}")
-
-            mac_result = self._executor.remote_execute(
-                f"{cat_command} /sys/class/net/{iface_name}/address", retry=False,
-            )
-            if mac_result and mac_result.strip():
-                output_lines.append(f"    link/ether {mac_result.strip()} brd ff:ff:ff:ff:ff:ff")
-
-            # IPv4 from fib_trie
-            for addr, prefix in ipv4_map.get(iface_name, []):
-                output_lines.append(f"    inet {addr}/{prefix} scope global")
-
-            # IPv6 from /proc/net/if_inet6
-            ipv6_result = self._executor.remote_execute(f"grep '{iface_name}' /proc/net/if_inet6", retry=False)
-            if ipv6_result:
-                for line in ipv6_result.strip().split("\n"):
-                    parts = line.strip().split()
-                    if len(parts) >= 4:
-                        addr_hex = parts[0]
-                        prefix_len = parts[2]
-                        scope_hex = parts[3]
-                        addr_formatted = ":".join([addr_hex[i:i + 4] for i in range(0, len(addr_hex), 4)])
-                        scope_map = {"00": "global", "20": "link", "10": "host"}
-                        output_lines.append(
-                            f"    inet6 {addr_formatted}/{prefix_len} scope {scope_map.get(scope_hex, 'unknown')}"
-                        )
-
-            output_lines.append("")
-
-        if not output_lines:
+        if not interfaces:
             logger.error("No network interface information found")
             return "Error: No interfaces found"
 
-        # Routing table
+        logger.success(f"Found {len(interfaces)} interface(s): {', '.join(interfaces)}")
+
+        ipv4_map = self._parse_fib_trie(cat_command)
+
+        interface_rows = [
+            self._build_interface_row(cat_command, iface_name, ipv4_map.get(iface_name, []))
+            for iface_name in interfaces
+        ]
+
         logger.info("Reading routing table from /proc/net/route")
+        route_rows = self._collect_routes(cat_command)
+
+        sections = [
+            format_table(
+                INTERFACE_HEADERS,
+                interface_rows,
+                title="Interfaces",
+                empty_message="No interfaces found.",
+            ),
+            format_table(ROUTE_HEADERS, route_rows, title="Routes", empty_message="No routes found."),
+        ]
+
+        return "\n\n".join(sections)
+
+    def _build_interface_row(
+        self, cat_command: str, iface_name: str, ipv4_addresses: list[tuple[str, int]],
+    ) -> tuple[str, str, str, str, str, str]:
+        """Collect a single interface's attributes and addresses as a table row."""
+        state_result = self._executor.remote_execute(
+            f"{cat_command} /sys/class/net/{iface_name}/operstate 2>/dev/null || echo 'unknown'", retry=False,
+        )
+        state = state_result.strip().lower() if state_result else "unknown"
+
+        mtu_result = self._executor.remote_execute(
+            f"{cat_command} /sys/class/net/{iface_name}/mtu 2>/dev/null || echo '1500'", retry=False,
+        )
+        mtu = mtu_result.strip() if mtu_result else "1500"
+
+        mac_result = self._executor.remote_execute(f"{cat_command} /sys/class/net/{iface_name}/address", retry=False)
+        mac = mac_result.strip() if mac_result and mac_result.strip() else "-"
+
+        ipv4 = ", ".join(f"{addr}/{prefix}" for addr, prefix in ipv4_addresses) or "-"
+        ipv6 = ", ".join(self._collect_ipv6(iface_name)) or "-"
+
+        return (iface_name, "UP" if state == "up" else "DOWN", mtu, mac, ipv4, ipv6)
+
+    def _collect_ipv6(self, iface_name: str) -> list[str]:
+        """Read the interface's IPv6 addresses from /proc/net/if_inet6."""
+        ipv6_result = self._executor.remote_execute(f"grep '{iface_name}' /proc/net/if_inet6", retry=False)
+        if not ipv6_result:
+            return []
+
+        addresses = []
+        for line in ipv6_result.strip().split("\n"):
+            parts = line.strip().split()
+            if len(parts) >= 4:
+                addr_hex = parts[0]
+                addr_formatted = ":".join(addr_hex[i:i + 4] for i in range(0, len(addr_hex), 4))
+                addresses.append(f"{addr_formatted}/{parts[2]}")
+
+        return addresses
+
+    def _collect_routes(self, cat_command: str) -> list[tuple[str, str, str, str, str, str]]:
+        """Read and decode the kernel routing table from /proc/net/route."""
         proc_route = self._executor.remote_execute(f"{cat_command} /proc/net/route", retry=False)
-        if proc_route and proc_route.strip():
-            routes = []
-            for line in proc_route.strip().split("\n")[1:]:
-                parts = line.split()
-                if len(parts) >= 8:
-                    dest = self._hex_to_ip(parts[1])
-                    gw = self._hex_to_ip(parts[2])
-                    mask = self._hex_to_ip(parts[7])
-                    flags = int(parts[3], 16)
-                    flag_str = ""
-                    if flags & 0x0001:
-                        flag_str += "U"
-                    if flags & 0x0002:
-                        flag_str += "G"
-                    if flags & 0x0004:
-                        flag_str += "H"
-                    routes.append((dest, gw, mask, flag_str, parts[6], parts[0]))
+        if not proc_route or not proc_route.strip():
+            return []
 
-            if routes:
-                output_lines.append(
-                    f"{'Destination':<16} {'Gateway':<16} {'Genmask':<16} {'Flags':<6} {'Metric':<7} {'Iface'}"
-                )
-                output_lines.append("-" * 80)
-                for dest, gw, mask, flag_str, metric, iface in routes:
-                    output_lines.append(f"{dest:<16} {gw:<16} {mask:<16} {flag_str:<6} {metric:<7} {iface}")
+        routes = []
+        for line in proc_route.strip().split("\n")[1:]:
+            parts = line.split()
+            if len(parts) >= 8:
+                flags = int(parts[3], 16)
+                flag_str = ""
+                if flags & 0x0001:
+                    flag_str += "U"
+                if flags & 0x0002:
+                    flag_str += "G"
+                if flags & 0x0004:
+                    flag_str += "H"
+                routes.append((
+                    self._hex_to_ip(parts[1]),
+                    self._hex_to_ip(parts[2]),
+                    self._hex_to_ip(parts[7]),
+                    flag_str,
+                    parts[6],
+                    parts[0],
+                ))
 
-        return "\n".join(output_lines).strip()
+        return routes
 
     def _parse_fib_trie(self, cat_command: str) -> dict[str, list[tuple[str, int]]]:
         """Parse /proc/net/fib_trie to extract IPv4 addresses per interface.
