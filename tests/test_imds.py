@@ -261,7 +261,17 @@ def test_unreachable_imds_fails_fast(non_interactive, logs):
     action, _fake = linux_action(FakeImds(reachable=False))
     action.run("-v1")
     assert len(action._executor.calls) == 1
-    assert "IMDS unreachable" in logs["error"][0]
+    assert "unreachable" in logs["error"][0].lower()
+
+
+def test_unreachable_does_not_fall_back_to_v1(non_interactive, logs):
+    """When IMDS gives no HTTP response at all, v1 fallback is skipped."""
+    action, fake = linux_action(FakeImds(reachable=False))
+    action.run()  # default: try v2 then decide
+    # Only the v2 token PUT was attempted; no v1 GET followed.
+    assert len(fake.calls) == 1
+    assert fake.calls[0][0] == "PUT"
+    assert "not reachable" in logs["error"][0].lower()
 
 
 def test_curl_status_000_means_unreachable():
@@ -279,7 +289,7 @@ def test_backend_exception_is_reported(non_interactive, logs):
 
     action = imds_linux.ImdsAction(StubExecutor(fail))
     action.run("-v1")
-    assert "RuntimeError" in logs["error"][0]
+    assert "down" in logs["error"][0]
 
 
 def test_requires_curl_or_wget(logs):

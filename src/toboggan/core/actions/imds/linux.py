@@ -75,8 +75,8 @@ class ImdsAction(ImdsBase):
                 raise_on_failure=True,
                 debug=False,
             )
-        except Exception as exc:  # user-defined execution backends
-            return ImdsResponse(None, error=f"Remote execution failed ({type(exc).__name__}).")
+        except Exception as exc:
+            return ImdsResponse(None, error=str(exc) or type(exc).__name__)
         if self._client_name == "curl":
             return self._parse_curl(raw)
         return self._parse_wget(raw, method)

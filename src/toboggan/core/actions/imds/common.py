@@ -312,6 +312,13 @@ class ImdsClient:
         if self._requested == "v2":
             logger.error(f"IMDSv2 token request failed: {reason}")
             return False
+        # No HTTP response at all — the endpoint is unreachable, so v1 would
+        # fail the same way.  Only fall back when IMDS answered with an HTTP
+        # error (status != None), which means the service is up but rejected
+        # the token request (e.g. IMDSv2 disabled at the instance level).
+        if response.status is None:
+            logger.error(f"IMDS endpoint not reachable: {reason}")
+            return False
         self.version = "v1"
         logger.warning(f"IMDSv2 unavailable ({reason}); falling back to IMDSv1.")
         return True
