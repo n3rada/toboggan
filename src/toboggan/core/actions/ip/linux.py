@@ -39,12 +39,16 @@ class IpInfoAction(BaseAction):
 
         logger.success(f"Found {len(interfaces)} interface(s): {', '.join(interfaces)}")
 
+        logger.info("Resolving IPv4 addresses from /proc/net/fib_trie")
         ipv4_map = self._parse_fib_trie(cat_command)
 
-        interface_rows = [
-            self._build_interface_row(cat_command, iface_name, ipv4_map.get(iface_name, []))
-            for iface_name in interfaces
-        ]
+        interface_rows = []
+        total = len(interfaces)
+        for idx, iface_name in enumerate(interfaces, 1):
+            logger.info(f"Reading interface {idx}/{total}: {iface_name}")
+            interface_rows.append(
+                self._build_interface_row(cat_command, iface_name, ipv4_map.get(iface_name, []))
+            )
 
         logger.info("Reading routing table from /proc/net/route")
         route_rows = self._collect_routes(cat_command)
