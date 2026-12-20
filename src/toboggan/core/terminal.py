@@ -30,23 +30,38 @@ from .utils import logbook
 
 
 class _FileMapLoader:
-    """Adapter bridging a RemoteFileMap to the navigator's Loader protocol."""
+    """Adapter bridging a RemoteFileMap to the navigator's Loader protocol.
 
-    def __init__(self, filemap: RemoteFileMap):
+    A directory that is not cached yet is listed on the target through
+    *fetch*, so opening a node in the browser costs one remote ``ls``.
+    """
+
+    def __init__(self, filemap: RemoteFileMap, fetch: callable = None):
         self._filemap = filemap
+        self._fetch = fetch
 
     def list(self, path: str) -> list[tuple[str, str, bool]]:
         clean = posixpath.normpath(path.rstrip("/") or "/")
-        bucket = self._filemap._listings.get(clean)
+        bucket = self._filemap.entries(clean)
+        if bucket is None and self._fetch is not None:
+            self._fetch(clean)
+            bucket = self._filemap.entries(clean)
         if bucket is None:
             raise LoaderError("not explored yet — ls this directory to cache it")
+
+        # Detail leads the label, as in ``ls -l``, so the navigator's trailing
+        # slash for a directory lands on the name.
+        details = {name: self._filemap.detail(clean, name) for name in bucket}
+        width = max((len(d) for d in details.values()), default=0)
         result = []
-        for name, is_dir in sorted(bucket.items()):
+        for name, is_dir in bucket.items():
             child = posixpath.join(clean, name)
+            detail = details[name]
+            label = f"{detail:<{width}}  {name}" if width else name
             if is_dir is not False:
-                result.append((name, child + "/", True))
+                result.append((label, child + "/", True))
             else:
-                result.append((name, child, False))
+                result.append((label, child, False))
         return result
 
     def read(self, path: str) -> str:
@@ -475,11 +490,8 @@ class Terminal:
                         continue
 
                     if command == "map":
-                        root = raw_args[0] if raw_args else "/"
-                        if self.__filemap.entry_count == 0:
-                            logger.info("Filesystem map is empty — explore with ls first.")
-                        else:
-                            self.__browse_filemap(root)
+                        root = raw_args[0] if raw_args else self.__target.pwd or "/"
+                        self.__browse_filemap(root)
                         continue
 
                     try:
@@ -693,9 +705,9 @@ class Terminal:
         )
         lines.append(
             f"{ansi_ljust(f'{GREEN}map{RESET}', max_action_length)} → "
-            f"{CYAN}Browse the cached remote filesystem map.{RESET}"
+            f"{CYAN}Browse the remote filesystem; Enter lists a directory on the target.{RESET}"
         )
-        lines.append("\tParameters: [root_path] (optional, default /)")
+        lines.append("\tParameters: [root_path] (optional, default: current directory)")
 
         return "\n".join(lines)
 
@@ -1053,15 +1065,35 @@ class Terminal:
         if was_dash:
             print(result)
 
+    def __list_remote(self, directory: str) -> None:
+        """List *directory* on the target and merge it into the filemap.
+
+        Ordering follows ``ls -lathr`` (oldest first, newest last), and the
+        cached listing is replaced so the browser reflects that order.
+        """
+        if self.__target.os == "windows":
+            return
+        ls = self.__executor.os_helper.get_command_location("ls") or "ls"
+        command = f"{ls} -lathr {shlex.quote(directory)}"
+        try:
+            output = self.__executor.remote_execute(command=command, debug=False)
+        except Exception as exc:
+            logger.debug(f"Remote ls of {directory} failed: {exc}")
+            return
+        entries = RemoteFileMap.parse_ls_entries(output or "")
+        if entries:
+            self.__filemap.update(directory, entries, replace=True)
+            self.__filemap.mark_directory(directory)
+
     def __browse_filemap(self, root: str) -> None:
         """Open the navigator TUI to browse the cached filesystem map."""
-        loader = _FileMapLoader(self.__filemap)
+        loader = _FileMapLoader(self.__filemap, self.__list_remote)
         root_path = posixpath.normpath(root.rstrip("/") or "/")
 
         try:
             root_entries = loader.list(root_path + "/")
         except LoaderError:
-            logger.error(f"'{root}' is not in the cached map — ls it first.")
+            logger.error(f"'{root}' could not be listed on the target.")
             return
 
         logger.info(
@@ -1105,7 +1137,7 @@ class Terminal:
         else:
             listed_dir = target
 
-        entries = RemoteFileMap.parse_ls_output(output)
+        entries = RemoteFileMap.parse_ls_entries(output)
         if entries:
             self.__filemap.update(listed_dir, entries)
             self.__filemap.mark_directory(listed_dir)
