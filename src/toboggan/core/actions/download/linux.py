@@ -63,16 +63,25 @@ class DownloadAction(BaseAction):
             logger.error(str(exc))
             return False
 
-        required = ("test", "printf", "base64", "wc", "dd", "rm")
+        required = ("test", "printf", "cat", "wc", "dd", "rm")
         compression_names = tuple(name for name, _, _ in _COMPRESSION_METHODS)
         commands = {
             name: self._os_helper.get_command_location(name)
-            for name in (*required, *compression_names, "md5sum")
+            for name in (*required, "base64", *compression_names, "md5sum")
         }
         missing = [name for name in required if not commands[name]]
         if missing:
             logger.error(f"Required download commands unavailable: {', '.join(missing)}")
             return False
+
+        if not commands["base64"]:
+            openssl = self._os_helper.get_command_location("openssl")
+            if openssl:
+                commands["base64"] = f"{openssl} enc -base64"
+                logger.info("base64 unavailable, using openssl for base64 encoding.")
+            else:
+                logger.error("Required download commands unavailable: base64 (and no openssl fallback)")
+                return False
 
         compress_pipe = ""
         local_decode = None
@@ -149,7 +158,7 @@ class DownloadAction(BaseAction):
                 if compress_pipe:
                     encode_cmd = f"{compress_pipe}{commands['base64']} | tr -d '\\n' > {encoded_remote}"
                 else:
-                    encode_cmd = f"{commands['base64']} {shlex.quote(remote_path)} | tr -d '\\n' > {encoded_remote}"
+                    encode_cmd = f"{commands['cat']} {shlex.quote(remote_path)} | {commands['base64']} | tr -d '\\n' > {encoded_remote}"
                 self._executor.remote_execute(command=encode_cmd, timeout=60, retry=False, raise_on_failure=True)
 
             wc_output = self._executor.remote_execute(

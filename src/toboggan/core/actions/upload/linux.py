@@ -69,7 +69,7 @@ class UploadAction(BaseAction):
             if remote_path.endswith("/"):
                 remote_path += local_file.name
 
-        commands = {name: self._os_helper.get_command_location(name) for name in ("printf", "dd", "wc", "base64", "rm")}
+        commands = {name: self._os_helper.get_command_location(name) for name in ("printf", "dd", "wc", "cat", "base64", "rm")}
         # base64 is optional: a printf script can decode the staged data instead.
         missing = [name for name, command in commands.items() if not command and name != "base64"]
         if missing:
@@ -77,15 +77,19 @@ class UploadAction(BaseAction):
             return False
 
         if not commands["base64"]:
-            commands["sh"] = self._os_helper.get_command_location("sh")
-            if not commands["sh"]:
-                logger.error("Required upload commands unavailable: base64, and no sh to run the printf fallback.")
-                return False
-            if "'" in commands["printf"]:
-                # The staged script travels inside a single-quoted printf argument.
-                logger.error(f"Cannot stage a printf fallback script with a quoted location: {commands['printf']}")
-                return False
-            logger.warning("base64 is unavailable on the target: staging a printf octal-escape script instead.")
+            openssl = self._os_helper.get_command_location("openssl")
+            if openssl:
+                commands["base64"] = f"{openssl} enc -base64"
+                logger.info("base64 unavailable, using openssl for base64 decoding.")
+            else:
+                commands["sh"] = self._os_helper.get_command_location("sh")
+                if not commands["sh"]:
+                    logger.error("Required upload commands unavailable: base64, and no sh to run the printf fallback.")
+                    return False
+                if "'" in commands["printf"]:
+                    logger.error(f"Cannot stage a printf fallback script with a quoted location: {commands['printf']}")
+                    return False
+                logger.warning("base64 is unavailable on the target: staging a printf octal-escape script instead.")
 
         remote_encoded_path = f"{self._executor.working_directory}/{generate_fixed_length_token(24)}"
         staged = shlex.quote(remote_encoded_path)
@@ -104,7 +108,7 @@ class UploadAction(BaseAction):
             )
 
         if commands["base64"]:
-            decode_cmd = f"{commands['base64']} -d {staged} > {destination}"
+            decode_cmd = f"{commands['cat']} {staged} | {commands['base64']} -d > {destination}"
         else:
             decode_cmd = f"{commands['sh']} {staged} > {destination}"
         md5sum = self._os_helper.get_command_location("md5sum")
