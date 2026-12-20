@@ -117,6 +117,7 @@ class TreeNavigator:
         self.index = 0
         # ``(path, text, is_error)`` while a leaf (or a failed listing) is open.
         self.viewing: tuple[str, str, bool] | None = None
+        self.status: str = ""
 
     @staticmethod
     def label(entry: Entry) -> str:
@@ -164,6 +165,7 @@ class TreeNavigator:
         """Move the selection cursor by delta rows within the current listing."""
         if self.viewing is None and self.children:
             self.index = max(0, min(len(self.children) - 1, self.index + delta))
+            self.status = ""
 
     def enter(self) -> str | None:
         """Open the selected node, fetching it on first visit.
@@ -191,6 +193,7 @@ class TreeNavigator:
 
     def back(self) -> bool:
         """Close the open leaf or go up one directory; False at the root."""
+        self.status = ""
         if self.viewing is not None:
             self.viewing = None
             return True
@@ -219,6 +222,8 @@ def browse_tree(
     screen. Returns the final navigator state.
     """
     navigator = TreeNavigator(root_path, loader, root_entries)
+    if hasattr(loader, "navigator"):
+        loader.navigator = navigator
     view = {"scroll": 0, "top": 0, "lines": []}
 
     def body_height() -> int:
@@ -241,6 +246,8 @@ def browse_tree(
         return [("class:header", f" {title}{path}{suffix} ")]
 
     def footer() -> StyleAndTextTuples:
+        if navigator.status:
+            return [("class:footer", f" {navigator.status}")]
         hint = VALUE_HINT if navigator.viewing is not None else LIST_HINT
         if navigator.viewing is None and navigator.children:
             hint += f" · {navigator.index + 1}/{len(navigator.children)}"

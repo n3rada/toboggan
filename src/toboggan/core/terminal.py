@@ -39,13 +39,19 @@ class _FileMapLoader:
     def __init__(self, filemap: RemoteFileMap, fetch: callable = None):
         self._filemap = filemap
         self._fetch = fetch
+        self.navigator = None
 
     def list(self, path: str) -> list[tuple[str, str, bool]]:
         clean = posixpath.normpath(path.rstrip("/") or "/")
         bucket = self._filemap.entries(clean)
         if bucket is None and self._fetch is not None:
+            if self.navigator:
+                self.navigator.status = f"listing {clean} ..."
             self._fetch(clean)
             bucket = self._filemap.entries(clean)
+            if self.navigator:
+                count = len(bucket) if bucket else 0
+                self.navigator.status = f"listed {clean} ({count} entries)"
         if bucket is None:
             raise LoaderError("not explored yet — ls this directory to cache it")
 
