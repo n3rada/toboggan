@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "toboggan"
-version = "0.9.3"
+version = "0.9.4"
 description = "Upgrade any RCE primitive to a semi-interactive session, with an mkfifo forward shell for filtered-egress targets and modular post-exploitation actions."
 authors = [
     { name = "n3rada", email = "72791564+n3rada@users.noreply.github.com" }
